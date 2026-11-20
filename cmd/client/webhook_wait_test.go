@@ -4,12 +4,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/fortunnels/client/internal/webhookapi"
 )
 
 // A timeout_ms of 0 selects the server's maximum wait, so sending it at the end
@@ -59,5 +66,96 @@ func TestWaitSliceMS(t *testing.T) {
 		if got := waitSliceMS(tt.remaining, tt.step); got != tt.want {
 			t.Errorf("waitSliceMS(%s, %d) = %d, want %d", tt.remaining, tt.step, got, tt.want)
 		}
+	}
+}
+
+func TestWebhookWaitAndAssertBoundSlowRequests(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Bound the test server even if the client ignores --timeout.
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	t.Cleanup(server.Close)
+	for _, name := range []string{"wait", "assert"} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			code, _, stderr := captureCLI(t, name, "--api-url", server.URL, "--api-token", "test-token",
+				"--endpoint", "ep-1", "--timeout", "100")
+			if code != exitFail || !strings.Contains(stderr, "no matching event within 100 ms") {
+				t.Fatalf("%s exit=%d stderr=%q, want a wait timeout", name, code, stderr)
+			}
+			if elapsed := time.Since(start); elapsed > time.Second {
+				t.Errorf("%s took %s for a 100 ms timeout", name, elapsed)
+			}
+		})
+	}
+}
+
+func TestWebhookPollDeadlineInterruptsRetryDelay(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusRequestTimeout, map[string]any{"code": "wait_timeout"})
+	}))
+	t.Cleanup(server.Close)
+	client := webhookapi.NewWebhookClient(server.URL, "test-token")
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := pollWebhookEvent(ctx, client, webhookapi.WaitRequest{EndpointID: "ep-1", TimeoutMS: 1})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("poll error=%v, want deadline exceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed >= 200*time.Millisecond {
+		t.Errorf("retry delay exceeded poll deadline, elapsed=%s", elapsed)
+	}
+}
+
+func TestWebhookPollUsesFinalWindow(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			writeJSON(w, http.StatusRequestTimeout, map[string]any{"code": "wait_timeout"})
+			return
+		}
+		writeJSON(w, http.StatusOK, webhookapi.WaitResponse{
+			Matched: true, Event: &webhookapi.WebhookClientEvent{ID: "event-final"},
+		})
+	}))
+	t.Cleanup(server.Close)
+	client := webhookapi.NewWebhookClient(server.URL, "test-token")
+	ctx, cancel := context.WithTimeout(t.Context(), 180*time.Millisecond)
+	defer cancel()
+
+	resp, err := pollWebhookEvent(ctx, client, webhookapi.WaitRequest{EndpointID: "ep-1", TimeoutMS: 1})
+	if err != nil || !resp.Matched || resp.Event == nil || resp.Event.ID != "event-final" {
+		t.Fatalf("poll result=%+v error=%v, want a match from the final poll", resp, err)
+	}
+}
+
+func TestWebhookWaitExpiredUsesPollResult(t *testing.T) {
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	deadlineErr := fmt.Errorf("request failed: %w", context.DeadlineExceeded)
+	for _, tt := range []struct {
+		name string
+		ctx  context.Context
+		resp webhookapi.WaitResponse
+		err  error
+		want bool
+	}{
+		{name: "completed match", ctx: expired, resp: webhookapi.WaitResponse{Matched: true, Event: &webhookapi.WebhookClientEvent{}}},
+		{name: "completed API error", ctx: expired, err: &webhookapi.Error{Status: http.StatusForbidden}},
+		{name: "command deadline", ctx: expired, err: deadlineErr, want: true},
+		{name: "transport timeout", ctx: t.Context(), err: deadlineErr},
+		{name: "unmatched response", ctx: t.Context(), want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := webhookWaitExpired(tt.ctx, tt.resp, tt.err); got != tt.want {
+				t.Errorf("webhookWaitExpired() = %t, want %t", got, tt.want)
+			}
+		})
 	}
 }

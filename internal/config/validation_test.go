@@ -107,6 +107,13 @@ func TestValidateTargetAddress(t *testing.T) {
 		wantErr bool
 	}{
 		{"valid", "127.0.0.1:8000", false},
+		{"IPv6", "[::1]:8000", false},
+		{"IPv6 zone with space", "[fe80::1%Ethernet 2]:8000", false},
+		{"malformed IPv6", "[2001:db8::gg]:8000", true},
+		{"empty IPv6 zone", "[fe80::1%]:8000", true},
+		{"bracketed hostname", "[localhost]:8000", true},
+		{"bracketed IPv4", "[127.0.0.1]:8000", true},
+		{"hostname with space", "bad host:8000", true},
 		{"empty", "", true},
 		{"invalid port", "127.0.0.1:0", true},
 		{"bad format", "bad", true},
@@ -283,7 +290,7 @@ func TestValidateLoginRequiresPassword(t *testing.T) {
 
 func TestValidateRejectsUnknownDataPlaneTransport(t *testing.T) {
 	for plane, wantErr := range map[string]bool{
-		"": false, "ws": false, "quic": false, "DTLS": false, " quic ": false,
+		"": false, "ws": false,
 		"quik": true, "tcp": true,
 	} {
 		cfg := defaultConfig()
@@ -296,5 +303,21 @@ func TestValidateRejectsUnknownDataPlaneTransport(t *testing.T) {
 			continue
 		}
 		require.ErrorIs(t, err, errUnknownDataPlane, "data plane %q", plane)
+	}
+}
+
+func TestValidateRestrictsQUICAndDTLSToReverseUDP(t *testing.T) {
+	for _, plane := range []string{" quic ", "DTLS"} {
+		for _, protocol := range []string{protoHTTP, protoHTTPS, protoTCP, protoUDP} {
+			cfg := defaultConfig()
+			cfg.DataPlane, cfg.Protocol = plane, protocol
+			require.ErrorIs(t, Validate(cfg), errReverseUDPDataPlane, "%s with %s", plane, protocol)
+			cfg.UDPListen, cfg.UDPDst = ":5353", "127.0.0.1:53"
+			if protocol == protoUDP {
+				require.NoError(t, Validate(cfg), "%s with reverse UDP", plane)
+			} else {
+				require.ErrorIs(t, Validate(cfg), errReverseUDPDataPlane, "%s with %s and UDP flags", plane, protocol)
+			}
+		}
 	}
 }

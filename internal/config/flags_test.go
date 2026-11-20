@@ -6,6 +6,7 @@ package config
 import (
 	"flag"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,7 +165,7 @@ func TestProcessPositionalArgs_NumericPortUsesEffectiveProtocol(t *testing.T) {
 			protocol := tt.initialProtocol
 			targetAddr := ""
 			selection := TunnelSelection{Protocol: protocol, TargetAddr: targetAddr}
-			selection.applyCreationPositionals(tt.args, false, tt.protocolFlagProvided)
+			require.NoError(t, selection.applyCreationPositionals(tt.args, false, tt.protocolFlagProvided))
 			protocol, targetAddr = selection.Protocol, selection.TargetAddr
 			assert.Equal(t, tt.wantProtocol, protocol)
 			assert.Equal(t, tt.wantTarget, targetAddr)
@@ -220,6 +221,43 @@ func TestParse_RejectsSwappedPositionalArgs(t *testing.T) {
 	_, err := testParseWithArgs(t, []string{"client", "5433", "tcp"})
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "invalid argument order")
+}
+
+func TestParse_RejectsInvalidCreationPositionals(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"htp", "8000"}, "unsupported protocol"},
+		{[]string{"--protocol=http", "htp", "8000"}, "unsupported protocol"},
+		{[]string{"htp"}, "invalid target address"},
+		{[]string{"http", "localhost"}, "invalid target address"},
+		{[]string{"tcp", ":0"}, "invalid port"},
+		{[]string{"https", "65536"}, "invalid port"},
+		{[]string{"udp", "localhost:65536"}, "invalid port"},
+		{[]string{"http", "localhost:no-port"}, "invalid port"},
+		{[]string{"http", "https://localhost:8000"}, "invalid target address"},
+		{[]string{"http", "bad host:8000"}, "invalid target address"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			_, err := testParseWithArgs(t, append([]string{"client"}, tc.args...))
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestParse_LocalFlagSkipsPositionalTargetValidation(t *testing.T) {
+	cfg, err := testParseWithArgs(t, []string{"client", "--local=localhost:9000", "tcp", "bad"})
+	require.NoError(t, err)
+	assert.Equal(t, protoTCP, cfg.Protocol)
+	assert.Equal(t, "localhost:9000", cfg.TargetAddr)
+}
+
+func TestParse_LoneProtocolWordSelectsProtocolOnly(t *testing.T) {
+	cfg, err := testParseWithArgs(t, []string{"client", "--local=localhost:9000", "tcp"})
+	require.NoError(t, err)
+	assert.Equal(t, protoTCP, cfg.Protocol)
+	assert.Equal(t, "localhost:9000", cfg.TargetAddr)
 }
 
 func TestParse_AcceptsProtocolThenPort(t *testing.T) {

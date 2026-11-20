@@ -206,7 +206,9 @@ func Parse() (*Config, error) {
 	if err := validatePositionalArgs(remaining); err != nil {
 		return nil, err
 	}
-	cfg.TunnelSelection.applyCreationPositionals(remaining, localProvided, protocolProvided)
+	if err := cfg.TunnelSelection.applyCreationPositionals(remaining, localProvided, protocolProvided); err != nil {
+		return nil, err
+	}
 
 	if err := applyDurationFlags(cfg, &durations); err != nil {
 		return nil, err

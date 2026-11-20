@@ -173,9 +173,11 @@ func (c *Client) UpdateMock(ctx context.Context, endpointID, ruleID string, in *
 		"path":        in.Path,
 		"preset":      in.Preset,
 		"response":    in.Response,
-		"max_uses":    in.MaxUses,
 		"version":     in.Version,
 		"enabled":     in.Enabled,
+	}
+	if in.MaxUses != nil {
+		body["max_uses"] = in.MaxUses
 	}
 	err := c.doJSON(ctx, &jsonCall{method: http.MethodPatch, path: apiBase + "/mock/rules/" + url.PathEscape(ruleID), body: body, out: &out})
 	return out.Rule, err

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/fortunnels/client/internal/support"
 )
@@ -68,14 +69,22 @@ const (
 	planeDTLS = "dtls"
 )
 
-var errUnknownDataPlane = errors.New("unsupported data-plane transport")
+var (
+	errUnknownDataPlane    = errors.New("unsupported data-plane transport")
+	errReverseUDPDataPlane = errors.New("data-plane transport requires reverse UDP mode")
+)
 
 // validateDataPlaneTransport rejects an unknown -dp value. Falling back to WS
 // would silently run a transport the user did not ask for.
 func validateDataPlaneTransport(cfg *Config) error {
 	switch strings.ToLower(strings.TrimSpace(cfg.DataPlane)) {
-	case "", planeWS, planeQUIC, planeDTLS:
+	case "", planeWS:
 		return nil
+	case planeQUIC, planeDTLS:
+		if strings.EqualFold(cfg.Protocol, protoUDP) && IsUDPReverseMode(cfg) {
+			return nil
+		}
+		return fmt.Errorf("%w: %q; use -dp ws or configure UDP with --udp-listen and --udp-dst", errReverseUDPDataPlane, cfg.DataPlane)
 	default:
 		return fmt.Errorf("%w: %q\n   Supported: %s, %s, %s", errUnknownDataPlane, cfg.DataPlane, planeWS, planeQUIC, planeDTLS)
 	}
@@ -186,19 +195,33 @@ func validateTargetAddressIfNeeded(cfg *Config) error {
 	}
 }
 
+var (
+	errInvalidTargetAddress = errors.New("invalid target address\n   Expected format host:port, e.g. 127.0.0.1:8000\n   Make sure the address is correct and reachable")
+	errInvalidTargetPort    = errors.New("invalid port\n   Valid range: 1-65535")
+)
+
+// IsTargetValidationError reports whether parsing or validation rejected a local target.
+func IsTargetValidationError(err error) bool {
+	return errors.Is(err, errInvalidTargetAddress) || errors.Is(err, errInvalidTargetPort)
+}
+
 func validateTargetAddress(addr string) error {
-	if addr == "" || !support.LooksLikeHostPort(addr) {
-		return fmt.Errorf("invalid target address\n   Expected format host:port, e.g. 127.0.0.1:8000\n   Make sure the address is correct and reachable")
-	}
 	host, portStr, err := net.SplitHostPort(addr)
-	_ = host
-	if err != nil {
-		return fmt.Errorf("invalid target address\n   Example: 127.0.0.1:8000")
+	if err != nil || !validTargetHost(host, strings.HasPrefix(addr, "[")) {
+		return errInvalidTargetAddress
 	}
-	if pnum, e := strconv.Atoi(portStr); e != nil || pnum <= 0 || pnum > 65535 {
-		return fmt.Errorf("invalid port\n   Valid range: 1-65535")
+	if pnum, e := strconv.Atoi(portStr); e != nil || support.ParsePort(portStr) != portStr || pnum <= 0 || pnum > 65535 {
+		return errInvalidTargetPort
 	}
 	return nil
+}
+
+func validTargetHost(host string, bracketed bool) bool {
+	if bracketed {
+		ip, err := netip.ParseAddr(host)
+		return err == nil && ip.Is6()
+	}
+	return host != "" && !strings.ContainsAny(host, "/\\[]?#@%") && !strings.ContainsFunc(host, unicode.IsSpace)
 }
 
 func enforceEncryptionRequirements(cfg *Config) error {
