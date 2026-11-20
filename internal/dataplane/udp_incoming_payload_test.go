@@ -5,7 +5,9 @@ package dataplane
 
 import (
 	"bytes"
+	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,14 +47,19 @@ func assertIncomingUDPRoundTrip(t *testing.T, enc config.EncryptionSettings) {
 	const tunnelID = "udp-tunnel"
 	dst := backend.LocalAddr().String()
 	go func() {
-		done <- serveIncomingUDPStream(stream, incomingPolicy{tunnelID: tunnelID, target: dst, enc: enc})
+		done <- serveIncomingUDPStream(stream, &incomingPolicy{tunnelID: tunnelID, target: dst, enc: enc})
 	}()
 
 	preface, err := encodePreface(map[string]string{"dst": dst, "proto": "udp"})
 	require.NoError(t, err)
 	wire := bytes.NewBuffer(preface)
-	framedPeer, err := WrapClientStream(splitConn{Reader: peer, Writer: wire, Closer: peer}, tunnelID, enc)
-	require.NoError(t, err)
+	var framedPeer io.ReadWriter = struct {
+		io.Reader
+		io.Writer
+	}{peer, wire}
+	if enc.Enabled {
+		framedPeer = newV2ServerPeer(t, splitConn{Reader: peer, Writer: wire}, enc.PSK, tunnelID, strings.TrimSpace(string(preface)))
+	}
 	require.NoError(t, writeUDPPacket(framedPeer, []byte("request")))
 	// One write guarantees that the preface reader also buffers the first packet.
 	_, err = peer.Write(wire.Bytes())

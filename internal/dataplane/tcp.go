@@ -100,17 +100,14 @@ type IncomingTunnel struct {
 	TunnelID  string
 	AuthToken string // data-plane auth token
 	Backoff   config.ReconnectBackoff
-	// Target is the configured local backend; streams may only name its host.
+	// Target is the configured local backend; streams may only name this
+	// exact host:port, or AllowedPorts on the same host.
 	Target string
+	// AllowedPorts are extra ports of the target host that streams may name
+	// (--allow-ports).
+	AllowedPorts []int
 	// Encryption is the PSK layer applied to the payload of incoming streams.
 	Encryption config.EncryptionSettings
-	// Manager optionally provides the already attached recovery session and subsequent episodes.
-	Manager *Manager
-}
-
-func StartDataPlaneServeIncoming(serverURL, tunnelID string, runtime config.RuntimeSettings, reporter BackendStateReporter, dpAuthToken string) error {
-	tunnel := IncomingTunnel{ServerURL: serverURL, TunnelID: tunnelID, AuthToken: dpAuthToken}
-	return StartDataPlaneServeIncomingContext(context.Background(), &tunnel, runtime, reporter, nil)
 }
 
 func StartDataPlaneServeIncomingContext(
@@ -123,7 +120,7 @@ func StartDataPlaneServeIncomingContext(
 	return startIncomingDataPlaneContext(ctx, tunnel, runtime, reporter, onLifecycle, serveIncomingStream, "incoming stream error")
 }
 
-type incomingStreamHandler func(io.ReadWriteCloser, incomingPolicy) error
+type incomingStreamHandler func(io.ReadWriteCloser, *incomingPolicy) error
 
 func startIncomingDataPlaneContext(
 	ctx context.Context,
@@ -146,21 +143,57 @@ func startIncomingDataPlaneContext(
 		}
 	}()
 	defer close(stopCloser)
-	policy := incomingPolicy{reporter: reporter, tunnelID: tunnel.TunnelID, target: tunnel.Target, enc: tunnel.Encryption}
+	policy := &incomingPolicy{
+		reporter: reporter, tunnelID: tunnel.TunnelID, target: tunnel.Target, extraPorts: tunnel.AllowedPorts, enc: tunnel.Encryption,
+	}
+	limiter := newStreamLimiter(maxIncomingStreams)
+	serve := func(s io.ReadWriteCloser) {
+		if err := handleStream(s, policy); err != nil && !support.IsBenignCopyError(err) {
+			log.Printf("%s: %v", errorLabel, err)
+		}
+	}
 	loop := incomingStreamLoop{
-		sessions:      mgr,
-		retry:         newReconnectBackoff(mgr.bounds.init, mgr.bounds.max),
-		wait:          waitRetryDelay,
-		readyRequired: tunnel.Manager != nil,
-		dispatch: func(s io.ReadWriteCloser) {
-			go func() {
-				if err := handleStream(s, policy); err != nil && !support.IsBenignCopyError(err) {
-					log.Printf("%s: %v", errorLabel, err)
-				}
-			}()
-		},
+		sessions: mgr,
+		retry:    newReconnectBackoff(mgr.bounds.init, mgr.bounds.max),
+		wait:     waitRetryDelay,
+		dispatch: func(s io.ReadWriteCloser) { limiter.dispatch(s, serve) },
 	}
 	return loop.run(ctx)
+}
+
+// maxIncomingStreams caps the server-opened streams a client serves at once.
+// Each one holds a goroutine, a backend socket and copy buffers, so the cap
+// bounds what a misbehaving server can make the client allocate.
+const maxIncomingStreams = 512
+
+// streamLimiter bounds concurrently served streams. A stream over the limit is
+// closed at once, which the server sees as a failed stream setup; blocking
+// instead would stall the smux session that carries the streams already open.
+type streamLimiter struct {
+	slots    chan struct{}
+	rejected atomic.Uint64
+}
+
+func newStreamLimiter(limit int) *streamLimiter {
+	return &streamLimiter{slots: make(chan struct{}, limit)}
+}
+
+// dispatch serves s on its own goroutine when a slot is free and closes it
+// otherwise. The slot is released when serve returns.
+func (l *streamLimiter) dispatch(s io.ReadWriteCloser, serve func(io.ReadWriteCloser)) {
+	select {
+	case l.slots <- struct{}{}:
+	default:
+		_ = s.Close()
+		if n := l.rejected.Add(1); n == 1 || n%100 == 0 {
+			log.Printf("incoming stream rejected: %d streams already open (rejected so far: %d)", cap(l.slots), n)
+		}
+		return
+	}
+	go func() {
+		defer func() { <-l.slots }()
+		serve(s)
+	}()
 }
 
 // incomingSessionSource supplies live data-plane sessions to the incoming-stream loop.
@@ -178,8 +211,6 @@ type incomingStreamLoop struct {
 	retry    *reconnectBackoff
 	wait     retryWaiter
 	dispatch func(io.ReadWriteCloser)
-	// A recovery session exists only after readiness, so its next episode starts immediately.
-	readyRequired bool
 }
 
 func (l incomingStreamLoop) run(ctx context.Context) error {
@@ -200,9 +231,6 @@ func (l incomingStreamLoop) run(ctx context.Context) error {
 				return ctx.Err()
 			}
 			l.sessions.resetSession()
-			if l.readyRequired {
-				continue
-			}
 			if waitErr := l.wait(ctx, l.retry.Next()); waitErr != nil {
 				return waitErr
 			}
@@ -216,15 +244,13 @@ func (l incomingStreamLoop) run(ctx context.Context) error {
 // newIncomingDataPlaneManager builds the session manager for the expose-local
 // HTTP, TCP and UDP modes from the configured --backoff-initial/--backoff-max.
 func newIncomingDataPlaneManager(tunnel *IncomingTunnel, runtime config.RuntimeSettings) *Manager {
-	if tunnel.Manager != nil {
-		return tunnel.Manager
-	}
-	return NewManager(tunnel.ServerURL, tunnel.TunnelID, tunnel.AuthToken, tunnel.Backoff.Initial, tunnel.Backoff.Max, runtime)
+	mgr := NewManager(tunnel.ServerURL, tunnel.TunnelID, tunnel.AuthToken, tunnel.Backoff.Initial, tunnel.Backoff.Max, runtime)
+	mgr.endpoint.streamV2 = tunnel.Encryption.Enabled
+	return mgr
 }
 
-// setupAck and setupError are JSON lines sent to the server for proxy error classification.
-const setupAckLine = `{"ok":true}` + "\n"
-
+// writeSetupError reports a failed setup to the server, which classifies the
+// proxy error from it.
 func writeSetupError(stream io.Writer, err error) {
 	payload := map[string]interface{}{"ok": false, "error": err.Error()}
 	if b, e := json.Marshal(payload); e == nil {
@@ -234,19 +260,20 @@ func writeSetupError(stream io.Writer, err error) {
 	}
 }
 
-func serveIncomingStream(stream io.ReadWriteCloser, policy incomingPolicy) error {
+func serveIncomingStream(stream io.ReadWriteCloser, policy *incomingPolicy) error {
 	defer stream.Close()
 	rd := bufio.NewReader(stream)
-	_, dst, err := readPrefaceBounded(stream, rd, policy.prefaceWait())
+	pre, err := readPrefaceBounded(stream, rd, policy.prefaceWait())
 	if err != nil {
 		return err
 	}
-	if dst == "" {
+	if pre.dst == "" {
 		return fmt.Errorf("stream preface missing or empty dst")
 	}
-	if !destinationAllowed(policy.target, dst) {
+	dst, err := resolveDestination(policy, pre.dst)
+	if err != nil {
 		writeSetupError(stream, errDestinationNotAllowed)
-		return fmt.Errorf("%w: %q", errDestinationNotAllowed, dst)
+		return err
 	}
 	bc, err := dialBackend("tcp", dst)
 	if err != nil {
@@ -261,27 +288,31 @@ func serveIncomingStream(stream io.ReadWriteCloser, policy incomingPolicy) error
 	if policy.reporter != nil {
 		policy.reporter(dst, nil)
 	}
-	if _, err := stream.Write([]byte(setupAckLine)); err != nil {
+	ack, err := newSetupAck(policy.enc)
+	if err != nil {
 		return err
 	}
-	return bridgeIncoming(stream, rd, bc, policy)
+	if _, err := io.WriteString(stream, ack+"\n"); err != nil {
+		return err
+	}
+	return bridgeIncoming(setupStream{raw: stream, rd: rd, lines: []string{pre.line, ack}}, bc, policy)
 }
 
 // bridgeIncoming relays the payload after the setup ack. With --encrypt the
-// payload is PSK-wrapped like the server's side of the stream; the preface and
-// the ack stay plaintext.
-func bridgeIncoming(stream io.ReadWriteCloser, rd *bufio.Reader, backend net.Conn, policy incomingPolicy) error {
+// payload is encrypted like the server's side of the stream; the preface and
+// the ack stay plaintext and are bound into every frame.
+func bridgeIncoming(in setupStream, backend net.Conn, policy *incomingPolicy) error {
 	if policy.enc.Enabled {
-		secured, err := policy.secureStream(stream, rd)
+		secured, err := policy.secureStream(in)
 		if err != nil {
 			return err
 		}
 		return bridgeStreamAndBackend(secured, secured, backend)
 	}
-	if err := flushBufferedBytes(rd, backend); err != nil {
+	if err := flushBufferedBytes(in.rd, backend); err != nil {
 		return err
 	}
-	return bridgeStreamAndBackend(stream, rd, backend)
+	return bridgeStreamAndBackend(in.raw, in.rd, backend)
 }
 
 func bridgeStreamAndBackend(stream io.ReadWriteCloser, streamReader io.Reader, backendConn net.Conn) error {
@@ -420,27 +451,4 @@ func flushBufferedBytes(rd *bufio.Reader, dst io.Writer) error {
 		buf = buf[n:]
 	}
 	return nil
-}
-
-func readStreamDestination(rd *bufio.Reader) (string, error) {
-	_, dst, err := readStreamPreface(rd)
-	return dst, err
-}
-
-func readStreamPreface(rd *bufio.Reader) (proto, dst string, err error) {
-	for {
-		line, readErr := readBoundedLine(rd)
-		if readErr != nil {
-			return "", "", readErr
-		}
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		var pre map[string]string
-		if unmarshalErr := json.Unmarshal([]byte(line), &pre); unmarshalErr != nil {
-			return "", "", unmarshalErr
-		}
-		return pre["proto"], pre["dst"], nil
-	}
 }

@@ -20,7 +20,10 @@ import (
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
-var errInvalidUDPFrame = errors.New("invalid UDP frame")
+var (
+	errInvalidUDPFrame      = errors.New("invalid UDP frame")
+	errUnexpectedUDPPreface = errors.New("expected udp preface")
+)
 
 // StartDataPlaneServeIncomingUDP accepts smux streams opened by server UDP ingress and bridges to a local UDP backend.
 func StartDataPlaneServeIncomingUDPContext(
@@ -33,24 +36,25 @@ func StartDataPlaneServeIncomingUDPContext(
 	return startIncomingDataPlaneContext(ctx, tunnel, runtime, reporter, onLifecycle, serveIncomingUDPStream, "incoming udp stream error")
 }
 
-func serveIncomingUDPStream(stream io.ReadWriteCloser, policy incomingPolicy) error {
+func serveIncomingUDPStream(stream io.ReadWriteCloser, policy *incomingPolicy) error {
 	defer stream.Close()
 	reporter := policy.reporter
 	rd := bufio.NewReader(stream)
-	proto, dst, err := readPrefaceBounded(stream, rd, policy.prefaceWait())
+	pre, err := readPrefaceBounded(stream, rd, policy.prefaceWait())
 	if err != nil {
 		return err
 	}
-	if !strings.EqualFold(proto, "udp") {
-		return fmt.Errorf("expected udp preface, got %q", proto)
+	if !strings.EqualFold(pre.proto, "udp") {
+		return fmt.Errorf("%w, got %q", errUnexpectedUDPPreface, pre.proto)
 	}
-	if dst == "" {
+	if pre.dst == "" {
 		return fmt.Errorf("stream preface missing or empty dst")
 	}
-	if !destinationAllowed(policy.target, dst) {
-		return fmt.Errorf("%w: %q", errDestinationNotAllowed, dst)
+	dst, err := resolveDestination(policy, pre.dst)
+	if err != nil {
+		return err
 	}
-	payloadStream, err := wrapClientStream(splitConn{Reader: rd, Writer: stream, Closer: stream}, policy.tunnelID, policy.enc)
+	payloadStream, err := wrapClientStream(splitConn{Reader: rd, Writer: stream, Closer: stream}, policy.tunnelID, policy.enc, []string{pre.line})
 	if err != nil {
 		return err
 	}
@@ -137,7 +141,8 @@ func StartDataPlaneUDPContext(ctx context.Context, serverURL, tunnelID, dst, lis
 		return permanentError{fmt.Errorf("listen udp: %w", err)}
 	}
 	defer uc.Close()
-	sess, features, cleanup, err := createDataPlaneSessionWithFeatures(serverURL, tunnelID, runtime, dpAuthToken)
+	endpoint := dataPlaneEndpoint{serverURL: serverURL, tunnelID: tunnelID, authToken: dpAuthToken, streamV2: enc.Enabled}
+	sess, features, cleanup, err := createDataPlaneSessionWithFeatures(endpoint, runtime)
 	if err != nil {
 		return err
 	}
@@ -150,10 +155,13 @@ func StartDataPlaneUDPContext(ctx context.Context, serverURL, tunnelID, dst, lis
 	// Flow framing is requested only from a server that advertised it on this
 	// dial; any other server gets today's preface and framing.
 	flowFraming := features.udpFlowV1
-	if prefaceErr := sendUDPStreamPreface(stream, dst, tunnelID, flowFraming); prefaceErr != nil {
+	preface, prefaceErr := sendUDPStreamPreface(stream, reverseUDPPreface{
+		dst: dst, tunnelID: tunnelID, flowFraming: flowFraming, streamID: enc.Enabled,
+	})
+	if prefaceErr != nil {
 		return prefaceErr
 	}
-	wrapped, err := wrapClientStream(stream, tunnelID, enc)
+	wrapped, err := wrapClientStream(stream, tunnelID, enc, []string{preface})
 	if err != nil {
 		return permanentError{fmt.Errorf("wrap UDP stream: %w", err)}
 	}
@@ -173,10 +181,9 @@ func StartDataPlaneUDPContext(ctx context.Context, serverURL, tunnelID, dst, lis
 	if flowFraming {
 		startUDPFlowStreamRelays(wrapped, uc, errCh, newUDPFlowRegistry())
 	} else {
-		var lastSrcMu sync.RWMutex
-		var lastSrc *net.UDPAddr
-		startUDPLocalToStream(wrapped, uc, errCh, &lastSrcMu, &lastSrc)
-		startStreamToUDPLocal(wrapped, uc, errCh, &lastSrcMu, &lastSrc)
+		peer := &legacyUDPPeer{}
+		startUDPLocalToStream(wrapped, uc, errCh, peer)
+		startStreamToUDPLocal(wrapped, uc, errCh, peer)
 	}
 	select {
 	case <-ctx.Done():
@@ -186,26 +193,8 @@ func StartDataPlaneUDPContext(ctx context.Context, serverURL, tunnelID, dst, lis
 	}
 }
 
-func sendUDPPreface(stream io.Writer, dst, tunnelID string) error {
-	payload, err := encodePreface(map[string]string{"dst": dst, "proto": "udp", "tunnel_id": tunnelID})
-	if err != nil {
-		return err
-	}
-	if _, err := stream.Write(payload); err != nil {
-		return fmt.Errorf("write preface: %w", err)
-	}
-	return nil
-}
-
-func startUDPLocalToStream(
-	wrapped io.Writer,
-	uc *net.UDPConn,
-	errCh chan<- error,
-	lastSrcMu *sync.RWMutex,
-	lastSrc **net.UDPAddr,
-) {
-	startUDPLocalToPackets(func(payload []byte) error { return writeUDPPacket(wrapped, payload) }, 0,
-		uc, errCh, lastSrcMu, lastSrc)
+func startUDPLocalToStream(wrapped io.Writer, uc *net.UDPConn, errCh chan<- error, peer *legacyUDPPeer) {
+	startUDPLocalToPackets(func(payload []byte) error { return writeUDPPacket(wrapped, payload) }, 0, uc, errCh, peer)
 }
 
 type (
@@ -213,13 +202,14 @@ type (
 	packetReader func() ([]byte, error)
 )
 
+// startUDPLocalToPackets forwards datagrams from the pinned local peer;
+// oversized datagrams and other senders are dropped.
 func startUDPLocalToPackets(
 	writePacket packetWriter,
 	maxPayload int,
 	uc *net.UDPConn,
 	errCh chan<- error,
-	lastSrcMu *sync.RWMutex,
-	lastSrc **net.UDPAddr,
+	peer *legacyUDPPeer,
 ) {
 	go func() {
 		buf := make([]byte, udpMaxPacketSize)
@@ -237,11 +227,9 @@ func startUDPLocalToPackets(
 				logDTLSRecordDrop(&drops, n)
 				continue
 			}
-
-			lastSrcMu.Lock()
-			*lastSrc = src
-			lastSrcMu.Unlock()
-
+			if !peer.admit(src) {
+				continue
+			}
 			if writeErr := writePacket(buf[:n]); writeErr != nil {
 				errCh <- writeErr
 				return
@@ -250,23 +238,12 @@ func startUDPLocalToPackets(
 	}()
 }
 
-func startStreamToUDPLocal(
-	wrapped io.Reader,
-	uc *net.UDPConn,
-	errCh chan<- error,
-	lastSrcMu *sync.RWMutex,
-	lastSrc **net.UDPAddr,
-) {
-	startPacketsToUDPLocal(func() ([]byte, error) { return readUDPPacket(wrapped) }, uc, errCh, lastSrcMu, lastSrc)
+func startStreamToUDPLocal(wrapped io.Reader, uc *net.UDPConn, errCh chan<- error, peer *legacyUDPPeer) {
+	startPacketsToUDPLocal(func() ([]byte, error) { return readUDPPacket(wrapped) }, uc, errCh, peer)
 }
 
-func startPacketsToUDPLocal(
-	readPacket packetReader,
-	uc udpReplyWriter,
-	errCh chan<- error,
-	lastSrcMu *sync.RWMutex,
-	lastSrc **net.UDPAddr,
-) {
+// startPacketsToUDPLocal delivers server packets to the pinned local peer.
+func startPacketsToUDPLocal(readPacket packetReader, uc udpReplyWriter, errCh chan<- error, peer *legacyUDPPeer) {
 	go func() {
 		var drops, writeDrops uint64
 		for {
@@ -279,9 +256,7 @@ func startPacketsToUDPLocal(
 				errCh <- err
 				return
 			}
-			lastSrcMu.RLock()
-			dst := *lastSrc
-			lastSrcMu.RUnlock()
+			dst := peer.current()
 			if dst == nil {
 				continue
 			}
@@ -291,6 +266,48 @@ func startPacketsToUDPLocal(
 			}
 		}
 	}()
+}
+
+// legacyUDPPeer is the one local UDP peer that legacy reverse UDP framing
+// serves. Legacy frames carry no flow id, so a reply cannot say which local
+// sender it is for. The first local source is pinned and datagrams from any
+// other source are dropped; otherwise another local process could send one
+// datagram and receive the next reply meant for the real client.
+type legacyUDPPeer struct {
+	mu      sync.Mutex
+	addr    *net.UDPAddr
+	dropped uint64
+}
+
+// admit pins src when no peer is pinned yet and reports whether src is the
+// pinned peer.
+func (p *legacyUDPPeer) admit(src *net.UDPAddr) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.addr == nil {
+		p.addr = src
+		return true
+	}
+	if sameUDPAddr(p.addr, src) {
+		return true
+	}
+	p.dropped++
+	if p.dropped == 1 || p.dropped%100 == 0 {
+		log.Printf("udp: dropped datagram from %s; the server uses legacy framing, which serves only the first local sender %s (dropped=%d)",
+			src, p.addr, p.dropped)
+	}
+	return false
+}
+
+// current returns the pinned peer, or nil before the first datagram.
+func (p *legacyUDPPeer) current() *net.UDPAddr {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.addr
+}
+
+func sameUDPAddr(a, b *net.UDPAddr) bool {
+	return a != nil && b != nil && a.Port == b.Port && a.IP.Equal(b.IP) && a.Zone == b.Zone
 }
 
 func writeUDPPacket(w io.Writer, payload []byte) error {

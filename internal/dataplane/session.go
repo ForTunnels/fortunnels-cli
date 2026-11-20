@@ -21,6 +21,7 @@ import (
 	"github.com/xtaci/smux"
 
 	"github.com/fortunnels/client/internal/config"
+	"github.com/fortunnels/client/shared/streamcrypto"
 )
 
 type stoppableTicker interface {
@@ -30,23 +31,24 @@ type stoppableTicker interface {
 // createDataPlaneSession creates a WebSocket connection and smux session for data plane operations.
 // Returns the session and a cleanup function that should be called when done.
 func CreateDataPlaneSession(serverURL, tunnelID string, settings config.RuntimeSettings, dpAuthToken string) (*smux.Session, func(), error) {
-	sess, _, cleanup, err := createDataPlaneSessionWithFeatures(serverURL, tunnelID, settings, dpAuthToken)
+	endpoint := dataPlaneEndpoint{serverURL: serverURL, tunnelID: tunnelID, authToken: dpAuthToken}
+	sess, _, cleanup, err := createDataPlaneSessionWithFeatures(endpoint, settings)
 	return sess, cleanup, err
 }
 
 // createDataPlaneSessionWithFeatures is CreateDataPlaneSession that also
 // returns the optional features the server advertised on the upgrade response.
+// An endpoint that encrypts streams fails permanently on a server without
+// stream encryption v2.
 func createDataPlaneSessionWithFeatures(
-	serverURL, tunnelID string, settings config.RuntimeSettings, dpAuthToken string,
+	endpoint dataPlaneEndpoint, settings config.RuntimeSettings,
 ) (*smux.Session, dataPlaneFeatures, func(), error) {
-	wsURL, origin, authToken, err := buildWebSocketURL(serverURL, tunnelID, dpAuthToken)
+	dial, err := endpoint.dialParams()
 	if err != nil {
 		return nil, dataPlaneFeatures{}, nil, err
 	}
-	h := http.Header{}
-	h.Set("Origin", origin)
-	h.Set(headerDataPlaneAuth, authToken)
-	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, h)
+	authToken := dial.authToken
+	conn, resp, err := websocket.DefaultDialer.Dial(dial.wsURL, dial.headers)
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
@@ -57,6 +59,10 @@ func createDataPlaneSessionWithFeatures(
 		return nil, dataPlaneFeatures{}, nil, fmt.Errorf("ws dial: %w", err)
 	}
 	features := dataPlaneFeaturesFromResponse(resp)
+	if featureErr := endpoint.requireFeatures(features); featureErr != nil {
+		_ = conn.Close()
+		return nil, dataPlaneFeatures{}, nil, featureErr
+	}
 
 	pingDone := make(chan struct{})
 	pingTicker := time.NewTicker(settings.PingInterval)
@@ -100,9 +106,35 @@ type Manager struct {
 }
 
 // dataPlaneEndpoint identifies the tunnel data plane this manager dials.
+// streamV2 is set when the client encrypts streams (--encrypt): every dial
+// then asks for stream encryption v2 and requires the server to support it.
 type dataPlaneEndpoint struct {
 	serverURL, tunnelID, authToken string
-	recovery                       RecoveryEpisode
+	streamV2                       bool
+}
+
+// dialRequest is one data-plane WebSocket dial: its URL, request headers and
+// the normalized data-plane token.
+type dialRequest struct {
+	wsURL     string
+	headers   http.Header
+	authToken string
+}
+
+// dialParams builds the dial request; an encrypting endpoint asks for stream
+// encryption v2.
+func (e dataPlaneEndpoint) dialParams() (dialRequest, error) {
+	wsURL, origin, authToken, err := buildWebSocketURL(e.serverURL, e.tunnelID, e.authToken)
+	if err != nil {
+		return dialRequest{}, err
+	}
+	headers := http.Header{}
+	headers.Set("Origin", origin)
+	headers.Set(headerDataPlaneAuth, authToken)
+	if e.streamV2 {
+		headers.Set(streamcrypto.RequestHeader, streamcrypto.VersionV2)
+	}
+	return dialRequest{wsURL: wsURL, headers: headers, authToken: authToken}, nil
 }
 
 // managerLifecycle is the optional terminal-event stream of the live session.
@@ -133,13 +165,6 @@ func NewManager(serverURL, tunnelID, dpAuthToken string, boInit, boMax time.Dura
 		bounds:   backoffBounds{init: boInit, max: boMax},
 		settings: settings,
 	}
-}
-
-// NewRecoveryManager uses a fresh owner-authenticated attachment after each disconnection.
-func NewRecoveryManager(serverURL, tunnelID string, settings config.RuntimeSettings, episode RecoveryEpisode) *Manager {
-	manager := NewManager(serverURL, tunnelID, "", 0, 0, settings)
-	manager.endpoint.recovery = episode
-	return manager
 }
 
 type dataPlaneConn interface {
@@ -208,7 +233,8 @@ func (m *Manager) EnsureSessionContext(ctx context.Context) (dataPlaneSession, e
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		if m.endpoint.recovery != nil || errors.Is(err, errInvalidWebsocketURL) {
+		var permanent permanentError
+		if errors.Is(err, errInvalidWebsocketURL) || errors.As(err, &permanent) {
 			return nil, err
 		}
 		if m.isStopped() {
@@ -278,14 +304,11 @@ func (m *Manager) isStopped() bool {
 }
 
 func (m *Manager) sessionDialParams() (string, http.Header) {
-	wsURL, origin, authToken, err := buildWebSocketURL(m.endpoint.serverURL, m.endpoint.tunnelID, m.endpoint.authToken)
+	dial, err := m.endpoint.dialParams()
 	if err != nil {
 		return "", http.Header{}
 	}
-	h := http.Header{}
-	h.Set("Origin", origin)
-	h.Set(headerDataPlaneAuth, authToken)
-	return wsURL, h
+	return dial.wsURL, dial.headers
 }
 
 type sessionResources struct {
@@ -314,7 +337,7 @@ func (r *sessionResources) close() {
 	}
 }
 
-func initializeSession(conn *websocket.Conn, settings config.RuntimeSettings, lifecycle lifecycleSetup) (*sessionResources, error) {
+func initializeSession(conn *websocket.Conn, settings config.RuntimeSettings, lifecycle LifecycleHandler) (*sessionResources, error) {
 	sess, err := setupWSSmuxSession(conn, settings)
 	if err != nil {
 		conn.Close()
@@ -322,7 +345,7 @@ func initializeSession(conn *websocket.Conn, settings config.RuntimeSettings, li
 	}
 
 	resources := &sessionResources{conn: conn, sess: sess}
-	if lifecycle.handler != nil || lifecycle.tunnelID != "" {
+	if lifecycle != nil {
 		control, controlErr := openLifecycleStream(sess, lifecycle)
 		if controlErr != nil {
 			resources.close()

@@ -63,7 +63,7 @@ func TestDialRejectionHint(t *testing.T) {
 func TestCreateDataPlaneSession_RejectionWithoutCredentialIsPermanent(t *testing.T) {
 	server := rejectingUpgradeServer(t, http.StatusForbidden)
 
-	sess, _, cleanup, err := createDataPlaneSessionWithFeatures(server.URL, "tunnel-1", managerTestSettings(), "")
+	sess, _, cleanup, err := createDataPlaneSessionWithFeatures(dataPlaneEndpoint{serverURL: server.URL, tunnelID: "tunnel-1"}, managerTestSettings())
 
 	require.Nil(t, sess)
 	require.Nil(t, cleanup)
@@ -74,7 +74,7 @@ func TestCreateDataPlaneSession_RejectionWithoutCredentialIsPermanent(t *testing
 func TestCreateDataPlaneSession_RejectionWithCredentialStaysRetryable(t *testing.T) {
 	server := rejectingUpgradeServer(t, http.StatusForbidden)
 
-	sess, _, cleanup, err := createDataPlaneSessionWithFeatures(server.URL, "tunnel-1", managerTestSettings(), "token")
+	sess, _, cleanup, err := createDataPlaneSessionWithFeatures(dataPlaneEndpoint{serverURL: server.URL, tunnelID: "tunnel-1", authToken: "token"}, managerTestSettings())
 
 	require.Nil(t, sess)
 	require.Nil(t, cleanup)

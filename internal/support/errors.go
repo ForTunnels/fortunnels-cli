@@ -98,7 +98,7 @@ func tunnelTargetPort(target string) string {
 }
 
 func configuredLoginURL(serverURL string) string {
-	safe := sanitizeTerminalText(serverURL)
+	safe := SanitizeTerminalText(serverURL)
 	u, err := url.Parse(safe)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return safe
@@ -109,9 +109,13 @@ func configuredLoginURL(serverURL string) string {
 	return u.String()
 }
 
-func sanitizeTerminalText(value string) string {
+// SanitizeTerminalText drops control characters (newlines, escape sequences,
+// C1 controls) and bidirectional formatting marks from a server-derived string
+// before it is printed, so a server cannot forge CLI output lines, move the
+// cursor or visually reorder text.
+func SanitizeTerminalText(value string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
 			return -1
 		}
 		return r

@@ -10,7 +10,6 @@ import (
 	"log"
 	"net"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -110,11 +109,10 @@ func TestStartDTLSDataPlaneUDP_DropsOversizedPayloadAndContinues(t *testing.T) {
 	oldLog := log.Writer()
 	log.SetOutput(dtlsDropTestLog{dropped: dropped})
 	t.Cleanup(func() { log.SetOutput(oldLog) })
-	var mu sync.RWMutex
-	var lastSrc *net.UDPAddr
+	peer := &legacyUDPPeer{}
 	errCh := make(chan error, 2)
 	startUDPLocalToPackets(func(payload []byte) error { return writeUDPDatagramRecord(w, payload) },
-		maxDTLSRecordPayload, local, errCh, &mu, &lastSrc)
+		maxDTLSRecordPayload, local, errCh, peer)
 	send := func(sender *net.UDPConn, size int) {
 		_, err := sender.WriteToUDP(bytes.Repeat([]byte{'x'}, size), local.LocalAddr().(*net.UDPAddr))
 		require.NoError(t, err)
@@ -135,16 +133,12 @@ func TestStartDTLSDataPlaneUDP_DropsOversizedPayloadAndContinues(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("oversize was not consumed")
 	}
-	mu.RLock()
-	require.Equal(t, first.LocalAddr().String(), lastSrc.String(), "drop must preserve accepted reply mapping")
-	mu.RUnlock()
+	require.Equal(t, first.LocalAddr().String(), peer.current().String(), "drop must preserve accepted reply mapping")
 	require.Empty(t, w.packets)
 	require.Empty(t, errCh, "drop must not terminate or retry attempt")
-	send(second, 4)
+	send(first, 4)
 	awaitWrite(4)
-	mu.RLock()
-	require.Equal(t, second.LocalAddr().String(), lastSrc.String())
-	mu.RUnlock()
+	require.Equal(t, first.LocalAddr().String(), peer.current().String())
 	require.NoError(t, local.Close())
 	select {
 	case <-errCh:
@@ -158,11 +152,11 @@ func TestStartDTLSDataPlaneUDP_DropsOversizedReceivedRecordAndContinues(t *testi
 	reader := &dtlsPacketTestReader{packets: make(chan []byte, 3)}
 	reader.packets <- dtlsTestRecord(8138)
 	reader.packets <- dtlsTestRecord(4)
-	var mu sync.RWMutex
-	lastSrc := receiver.LocalAddr().(*net.UDPAddr)
+	peer := &legacyUDPPeer{}
+	require.True(t, peer.admit(receiver.LocalAddr().(*net.UDPAddr)))
 	errCh := make(chan error, 2)
 	buf := make([]byte, udpMaxPacketSize)
-	startPacketsToUDPLocal(func() ([]byte, error) { return readUDPDatagramRecord(reader, buf) }, local, errCh, &mu, &lastSrc)
+	startPacketsToUDPLocal(func() ([]byte, error) { return readUDPDatagramRecord(reader, buf) }, local, errCh, peer)
 	require.NoError(t, receiver.SetReadDeadline(time.Now().Add(time.Second)))
 	out := make([]byte, udpMaxPacketSize)
 	n, _, err := receiver.ReadFromUDP(out)

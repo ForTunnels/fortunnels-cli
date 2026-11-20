@@ -6,7 +6,6 @@ package dataplane
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -18,13 +17,7 @@ import (
 	"github.com/fortunnels/client/shared/wsconn"
 )
 
-// RecoveryEpisode acquires a ticket and calls bind under the episode deadline.
-type RecoveryEpisode func(context.Context, func(context.Context, http.Header) error) error
-
-var (
-	errInvalidWebsocketURL = errors.New("invalid websocket url")
-	errAttachmentUpgrade   = errors.New("attachment upgrade failed")
-)
+var errInvalidWebsocketURL = errors.New("invalid websocket url")
 
 type websocketDialResult struct {
 	resources *sessionResources
@@ -36,35 +29,16 @@ func (m *Manager) dialSession(ctx context.Context, settings config.RuntimeSettin
 	if wsURL == "" {
 		return websocketDialResult{}, errInvalidWebsocketURL
 	}
-	if m.endpoint.recovery != nil {
-		return m.dialRecoverySession(ctx, wsURL, settings, websocketSessionSetup{
-			headers: headers, lifecycle: lifecycleSetup{handler: handler, tunnelID: m.endpoint.tunnelID},
-		})
-	}
-	return dialSessionWithHeaders(ctx, wsURL, settings, websocketSessionSetup{headers: headers, lifecycle: lifecycleSetup{handler: handler}})
+	return dialSessionWithHeaders(ctx, wsURL, settings, websocketSessionSetup{headers: headers, lifecycle: handler, endpoint: m.endpoint})
 }
 
+// websocketSessionSetup is what one session dial sends and expects: the
+// request headers, the lifecycle handler, and the endpoint whose feature
+// requirements the upgrade response must meet.
 type websocketSessionSetup struct {
 	headers   http.Header
-	lifecycle lifecycleSetup
-}
-
-func (m *Manager) dialRecoverySession(ctx context.Context, wsURL string, settings config.RuntimeSettings, setup websocketSessionSetup) (websocketDialResult, error) {
-	var result websocketDialResult
-	err := m.endpoint.recovery(ctx, func(attempt context.Context, headers http.Header) error {
-		headers = headers.Clone()
-		headers.Set("Origin", setup.headers.Get("Origin"))
-		lifecycle := setup.lifecycle
-		lifecycle.deadline, _ = attempt.Deadline()
-		var bindErr error
-		result, bindErr = dialSessionWithHeaders(attempt, wsURL, settings, websocketSessionSetup{headers: headers, lifecycle: lifecycle})
-		return bindErr
-	})
-	if err != nil && result.resources != nil {
-		result.resources.close()
-		return websocketDialResult{}, err
-	}
-	return result, err
+	lifecycle LifecycleHandler
+	endpoint  dataPlaneEndpoint
 }
 
 func dialSessionWithHeaders(ctx context.Context, wsURL string, settings config.RuntimeSettings, setup websocketSessionSetup) (websocketDialResult, error) {
@@ -75,10 +49,11 @@ func dialSessionWithHeaders(ctx context.Context, wsURL string, settings config.R
 	}
 	result := websocketDialResult{response: resp}
 	if err != nil {
-		if setup.lifecycle.tunnelID != "" {
-			return result, fmt.Errorf("%w: %s", errAttachmentUpgrade, redactDialError(err, resp))
-		}
 		return result, err
+	}
+	if featureErr := setup.endpoint.requireFeatures(dataPlaneFeaturesFromResponse(resp)); featureErr != nil {
+		_ = conn.Close()
+		return result, featureErr
 	}
 	resources, err := initializeSession(conn, settings, setup.lifecycle)
 	stopCancellation()

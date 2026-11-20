@@ -50,7 +50,7 @@ func runWebhookMockCreate(args []string) int {
 	if err != nil {
 		return webhookErrorExit("mock create failed", err)
 	}
-	fmt.Printf("created rule=%s\n", rule.ID)
+	fmt.Printf("created rule=%s\n", terminalSafe(rule.ID))
 	return exitOK
 }
 
@@ -95,7 +95,7 @@ func runWebhookMockUpdate(args []string) int {
 	if err != nil {
 		return webhookErrorExit("mock update failed", err)
 	}
-	fmt.Printf("updated rule=%s version=%d\n", rule.ID, rule.Version)
+	fmt.Printf("updated rule=%s version=%d\n", terminalSafe(rule.ID), rule.Version)
 	return exitOK
 }
 

@@ -181,7 +181,7 @@ func runClientWorkflow(cfg *config.Config) error {
 func incomingTunnel(cfg *config.Config, tun *ctrl.TunnelResponse, dpAuthToken string) *dp.IncomingTunnel {
 	return &dp.IncomingTunnel{
 		ServerURL: cfg.ServerURL, TunnelID: tun.ID, AuthToken: dpAuthToken, Backoff: cfg.ReconnectBackoff(),
-		Target: cfg.TargetAddr, Encryption: cfg.EncryptionSettings(),
+		Target: cfg.TargetAddr, AllowedPorts: cfg.AllowedPorts, Encryption: cfg.EncryptionSettings(),
 	}
 }
 

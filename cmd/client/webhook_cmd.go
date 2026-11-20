@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fortunnels/client/internal/config"
+	"github.com/fortunnels/client/internal/support"
 	"github.com/fortunnels/client/internal/webhookapi"
 )
 
@@ -94,14 +96,32 @@ func (f *webhookFlags) register(fs *flag.FlagSet) {
 }
 
 func (f *webhookFlags) client() (*webhookapi.Client, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(f.apiURL), "/")
+	if baseURL == "" {
+		baseURL = webhookapi.DefaultBaseURL
+	}
+	// The bearer token goes to this URL, so it gets the same scheme check as
+	// the tunnel server URL: https, or http only for a local host.
+	if err := config.ValidateServerURL(baseURL); err != nil {
+		return nil, fmt.Errorf("invalid API URL (--api-url or %s): %w", envAPIURL, err)
+	}
 	token := f.apiToken
-	if strings.TrimSpace(token) == "" {
+	if strings.TrimSpace(token) != "" {
+		fmt.Fprintf(os.Stderr, "⚠️  --api-token was provided via CLI and is visible to other local users in process listings and shell history; prefer %s\n", envWebhookToken)
+	} else {
 		token = os.Getenv(envWebhookToken)
 	}
 	if strings.TrimSpace(token) == "" {
 		return nil, fmt.Errorf("no API token: pass --api-token or set %s", envWebhookToken)
 	}
-	return webhookapi.NewWebhookClient(f.apiURL, token), nil
+	return webhookapi.NewWebhookClient(baseURL, token), nil
+}
+
+// terminalSafe strips control characters from a server-supplied value before
+// it is printed, so API responses cannot forge output lines or emit terminal
+// escape sequences.
+func terminalSafe(value string) string {
+	return support.SanitizeTerminalText(value)
 }
 
 func webhookErrorExit(what string, err error) int {
@@ -162,12 +182,12 @@ func runWebhookSend(args []string) int {
 	if err != nil {
 		return webhookErrorExit("send failed", err)
 	}
-	fmt.Printf("event_id=%s delivered=%v", result.EventID, result.Delivered)
+	fmt.Printf("event_id=%s delivered=%v", terminalSafe(result.EventID), result.Delivered)
 	if result.DownstreamStatus != nil {
 		fmt.Printf(" status=%d", *result.DownstreamStatus)
 	}
 	if result.Notes != "" {
-		fmt.Printf(" notes=%s", result.Notes)
+		fmt.Printf(" notes=%s", terminalSafe(result.Notes))
 	}
 	fmt.Println()
 	return exitOK
@@ -206,10 +226,10 @@ func runWebhookEvents(args []string) int {
 	}
 	for i := range page.Events {
 		ev := page.Events[i]
-		fmt.Printf("%s %s %s %d %s\n", ev.Timestamp, ev.Method, ev.Path, ev.Status, ev.ID)
+		fmt.Printf("%s %s %s %d %s\n", terminalSafe(ev.Timestamp), terminalSafe(ev.Method), terminalSafe(ev.Path), ev.Status, terminalSafe(ev.ID))
 	}
 	if page.NextCursor != "" {
-		fmt.Printf("next_cursor=%s\n", page.NextCursor)
+		fmt.Printf("next_cursor=%s\n", terminalSafe(page.NextCursor))
 	}
 	fmt.Printf("total=%d\n", len(page.Events))
 	return exitOK
@@ -279,12 +299,12 @@ func runWebhookWaitOrAssert(args []string, assert bool) int {
 	}
 	ev := resp.Event
 	if assert && *assertStat != 0 && ev.Status != *assertStat {
-		fmt.Fprintf(os.Stderr, "assertion failed: status=%d want=%d event_id=%s\n", ev.Status, *assertStat, ev.ID)
+		fmt.Fprintf(os.Stderr, "assertion failed: status=%d want=%d event_id=%s\n", ev.Status, *assertStat, terminalSafe(ev.ID))
 		return exitFail
 	}
-	fmt.Printf("matched event_id=%s method=%s path=%s status=%d\n", ev.ID, ev.Method, ev.Path, ev.Status)
+	fmt.Printf("matched event_id=%s method=%s path=%s status=%d\n", terminalSafe(ev.ID), terminalSafe(ev.Method), terminalSafe(ev.Path), ev.Status)
 	if resp.Cursor != "" {
-		fmt.Printf("cursor=%s\n", resp.Cursor)
+		fmt.Printf("cursor=%s\n", terminalSafe(resp.Cursor))
 	}
 	return exitOK
 }
@@ -451,7 +471,7 @@ func runWebhookMockList(args []string) int {
 	for i := range rules {
 		r := rules[i]
 		fmt.Printf("%s pri=%d enabled=%v method=%s path=%s status=%d\n",
-			r.ID, r.Priority, r.Enabled, r.Method, r.Path, r.Response.Status)
+			terminalSafe(r.ID), r.Priority, r.Enabled, terminalSafe(r.Method), terminalSafe(r.Path), r.Response.Status)
 	}
 	fmt.Printf("total=%d\n", len(rules))
 	return exitOK

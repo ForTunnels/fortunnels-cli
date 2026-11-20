@@ -6,9 +6,11 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/fortunnels/client/internal/config"
 	"github.com/fortunnels/client/internal/dataplane"
+	"github.com/fortunnels/client/internal/support"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 	"github.com/fortunnels/client/shared/wsconn"
 )
@@ -288,7 +291,7 @@ func checkTunnelTerminalDetailedContext(parent context.Context, client *http.Cli
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "GET", serverURL+"/api/tunnels?id="+tunnelID, http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, "GET", serverURL+"/api/tunnels?id="+url.QueryEscape(tunnelID), http.NoBody)
 	if err != nil {
 		return false, "", 0, nil
 	}
@@ -312,7 +315,7 @@ func checkTunnelTerminalDetailedContext(parent context.Context, client *http.Cli
 	}
 
 	var payload protocolv1.TunnelListResponse
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTunnelResponseBytes)).Decode(&payload); err != nil {
 		return false, "", resp.StatusCode, nil
 	}
 	status = tunnelStatusFromPayload(payload)
@@ -394,7 +397,7 @@ func (w *Watcher) printTunnelStatusChange(status string) {
 	case statusNotActive:
 		w.out.Printf("⚪ Tunnel status changed to not active on server\n")
 	default:
-		w.out.Printf("📨 Tunnel status changed on server: %s\n", status)
+		w.out.Printf("📨 Tunnel status changed on server: %s\n", support.SanitizeTerminalText(status))
 	}
 }
 
@@ -413,7 +416,7 @@ func (w *Watcher) handleControlMessage(
 	case protocolv1.EventTunnelClosed:
 		payload := decodeTunnelClosePayload(msg)
 		reason := payload.Reason
-		logDebug("tunnel_closed reason=%s", reason)
+		logDebug("tunnel_closed reason=%s", support.SanitizeTerminalText(reason))
 		var terminalErr error
 		if reason == protocolv1.ReasonMonthlyTraffic {
 			terminalErr = TrafficQuotaErrorFromLifecycle(payload)
@@ -449,14 +452,14 @@ func (w *Watcher) handleControlMessage(
 	case protocolv1.MessageTypeSubscribed:
 		notifyAckReceived(ackCh)
 		updateFallbackInterval(intervalCh, defaultWatchInterval)
-		w.out.Printf("📨 Message: %s\n", msg.Type)
+		w.out.Printf("📨 Message: %s\n", support.SanitizeTerminalText(msg.Type))
 	case protocolv1.MessageTypeError:
 		var payload protocolv1.ErrorPayload
 		if err := msg.DecodePayload(&payload); err == nil && payload.Message != "" {
-			w.out.Printf("❌ Error: %s\n", payload.Message)
+			w.out.Printf("❌ Error: %s\n", support.SanitizeTerminalText(payload.Message))
 		}
 	default:
-		w.out.Printf("📨 Message: %s\n", msg.Type)
+		w.out.Printf("📨 Message: %s\n", support.SanitizeTerminalText(msg.Type))
 	}
 	return false
 }

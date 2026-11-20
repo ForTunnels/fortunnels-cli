@@ -6,7 +6,6 @@ package dataplane
 import (
 	"io"
 	"net"
-	"sync"
 	"syscall"
 	"testing"
 
@@ -67,8 +66,8 @@ func TestFlowRepliesDeliver_WriteFailureDropsOneDatagram(t *testing.T) {
 func TestStartPacketsToUDPLocal_WriteFailureKeepsRelayRunning(t *testing.T) {
 	w := &scriptedReplyWriter{err: syscall.ENOBUFS, failures: 1}
 	packets := [][]byte{[]byte("lost"), []byte("kept")}
-	var mu sync.RWMutex
-	src := testPeer
+	peer := &legacyUDPPeer{}
+	peer.admit(testPeer)
 	errCh := make(chan error, 1)
 
 	startPacketsToUDPLocal(func() ([]byte, error) {
@@ -78,7 +77,7 @@ func TestStartPacketsToUDPLocal_WriteFailureKeepsRelayRunning(t *testing.T) {
 		next := packets[0]
 		packets = packets[1:]
 		return next, nil
-	}, w, errCh, &mu, &src)
+	}, w, errCh, peer)
 
 	require.ErrorIs(t, <-errCh, io.EOF)
 	assert.Equal(t, [][]byte{[]byte("kept")}, w.wrote)

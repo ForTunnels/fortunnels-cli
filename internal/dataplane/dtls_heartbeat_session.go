@@ -66,17 +66,11 @@ type dtlsAckState struct {
 	deadline time.Time
 }
 
-// dtlsPeerAddr holds the source address of the last local UDP datagram.
-type dtlsPeerAddr struct {
-	mu   sync.RWMutex
-	addr *net.UDPAddr
-}
-
 // dtlsUDPSession relays one DTLS reverse UDP session. It starts undecided,
 // switches to flow framing for good on the first server ack (late acks
 // included) and starts the heartbeat then; when the first local datagram finds
-// no ack after ackWait it uses legacy record framing, whose replies go to the
-// last local sender.
+// no ack after ackWait it uses legacy record framing, which serves only the
+// first local sender (legacyUDPPeer).
 type dtlsUDPSession struct {
 	conn  io.ReadWriter
 	local *net.UDPConn
@@ -90,7 +84,7 @@ type dtlsUDPSession struct {
 	// count as silence or hide it.
 	clock    func() time.Duration
 	lastRecv atomic.Int64
-	lastSrc  dtlsPeerAddr
+	legacy   legacyUDPPeer
 	errCh    chan error
 }
 
@@ -161,9 +155,9 @@ func (s *dtlsUDPSession) sendLocalDatagram(ctx context.Context, src *net.UDPAddr
 		logDTLSRecordDrop(drops, len(payload))
 		return nil
 	}
-	s.lastSrc.mu.Lock()
-	s.lastSrc.addr = src
-	s.lastSrc.mu.Unlock()
+	if !s.legacy.admit(src) {
+		return nil
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return writeUDPDatagramRecord(s.conn, payload)
@@ -239,9 +233,7 @@ func (s *dtlsUDPSession) handleServerRecord(ctx context.Context, record []byte, 
 		logDTLSRecordDrop(drops, len(payload))
 		return nil //nolint:nilerr // a malformed record is counted and dropped; the session stays up
 	}
-	s.lastSrc.mu.RLock()
-	dst := s.lastSrc.addr
-	s.lastSrc.mu.RUnlock()
+	dst := s.legacy.current()
 	if dst == nil {
 		return nil
 	}

@@ -167,7 +167,7 @@ func Parse() (*Config, error) {
 	fs.StringVar(&cfg.UserID, "user", cfg.UserID, "User ID")
 	fs.IntVar(&backoffInitialSec, "backoff-initial", backoffInitialSec, "Initial reconnect backoff seconds")
 	fs.IntVar(&backoffMaxSec, "backoff-max", backoffMaxSec, "Max reconnect backoff seconds")
-	fs.StringVar(&cfg.UDPListen, "udp-listen", cfg.UDPListen, "Advanced reverse UDP mode: local UDP listen address (e.g. :5353); requires -udp-dst")
+	fs.StringVar(&cfg.UDPListen, "udp-listen", cfg.UDPListen, "Advanced reverse UDP mode: local UDP listen address (e.g. 127.0.0.1:5353; a bare :5353 listens on all interfaces); requires -udp-dst")
 	fs.StringVar(&cfg.UDPDst, "udp-dst", cfg.UDPDst, "Advanced reverse UDP mode: server-side UDP destination (e.g. 127.0.0.1:53); requires -udp-listen")
 	fs.StringVar(&durations.PingInterval, "ping-interval", cfg.PingInterval.String(), "WebSocket ping interval (maximum "+MaxPingInterval.String()+")")
 	fs.StringVar(&durations.PingTimeout, "ping-timeout", cfg.PingTimeout.String(), "WebSocket ping write deadline")
@@ -193,8 +193,10 @@ func Parse() (*Config, error) {
 		return nil, err
 	}
 
+	// Secrets given as flags stay visible in the process list and shell
+	// history; rewriting os.Args would not change what the OS shows, so
+	// Validate warns about them instead (warnOnSensitiveFlagUsage).
 	localProvided, protocolProvided, secretFlags := detectFlagOverrides()
-	clearSensitiveArgs(secretFlags)
 	cfg.LoginFlagProvided = secretFlags.login
 	cfg.TokenFlagProvided = secretFlags.token
 	cfg.PasswordFlagProvided = secretFlags.password
@@ -209,6 +211,11 @@ func Parse() (*Config, error) {
 	if err := cfg.TunnelSelection.applyCreationPositionals(remaining, localProvided, protocolProvided); err != nil {
 		return nil, err
 	}
+	allowedPorts, err := ParseAllowedPorts(cfg.AllowPorts)
+	if err != nil {
+		return nil, err
+	}
+	cfg.AllowedPorts = allowedPorts
 
 	if err := applyDurationFlags(cfg, &durations); err != nil {
 		return nil, err

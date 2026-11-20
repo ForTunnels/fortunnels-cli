@@ -32,7 +32,7 @@ func Validate(cfg *Config) error {
 	if err := validateDataPlaneTransport(cfg); err != nil {
 		return err
 	}
-	if err := validateServerURL(cfg.ServerURL); err != nil {
+	if err := ValidateServerURL(cfg.ServerURL); err != nil {
 		return err
 	}
 	if err := validateTargetAddressIfNeeded(cfg); err != nil {
@@ -142,7 +142,9 @@ func validateProtocolFlag(protocol string) error {
 	}
 }
 
-func validateServerURL(serverURL string) error {
+// ValidateServerURL accepts an https URL, or an http URL whose host is local.
+// Anything else would send credentials in cleartext.
+func ValidateServerURL(serverURL string) error {
 	u, err := url.Parse(serverURL)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return fmt.Errorf("invalid configured server URL")
@@ -253,7 +255,8 @@ func warnOnSensitiveFlagUsage(cfg *Config) {
 	}
 	for _, entry := range entries {
 		if entry.used && strings.TrimSpace(entry.value) != "" {
-			fmt.Fprintf(os.Stderr, "⚠️  %s was provided via CLI and may be visible in process listings\n", entry.label)
+			fmt.Fprintf(os.Stderr, "⚠️  %s was provided via CLI and is visible to other local users in process listings "+
+				"and shell history while the client runs; use %s-file or %s-stdin instead\n", entry.label, entry.label, entry.label)
 		}
 	}
 }
