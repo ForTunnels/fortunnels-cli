@@ -26,11 +26,17 @@ func main() {
 	localAddr := flag.String("local", "", "local HTTP backend address")
 	userID := flag.String("user", "", "authenticated development user")
 	dpAuthToken := flag.String("dp-auth-token", "", "data-plane authentication token")
+	allowPorts := flag.String("allow-ports", "", "extra ports on the local host that gateway destinations may reach")
 	flag.Parse()
 
 	if strings.TrimSpace(*serverURL) == "" || strings.TrimSpace(*tunnelID) == "" ||
 		strings.TrimSpace(*localAddr) == "" || strings.TrimSpace(*userID) == "" {
 		fmt.Fprintln(os.Stderr, "server, tunnel-id, local, and user are required")
+		os.Exit(2)
+	}
+	allowedPorts, err := config.ParseAllowedPorts(*allowPorts)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
 	if err := verifyTunnelOwnership(*serverURL, *tunnelID, *userID); err != nil {
@@ -47,7 +53,10 @@ func main() {
 	}
 	fmt.Printf("ATTACHING tunnel=%s local=%s\n", *tunnelID, *localAddr)
 	reporter := dp.NewBackendStateReporter("http")
-	if err := dp.StartDataPlaneServeIncoming(*serverURL, *tunnelID, runtime, reporter, *dpAuthToken); err != nil {
+	tunnel := dp.IncomingTunnel{
+		ServerURL: *serverURL, TunnelID: *tunnelID, AuthToken: *dpAuthToken, Target: *localAddr, AllowedPorts: allowedPorts,
+	}
+	if err := dp.StartDataPlaneServeIncomingContext(context.Background(), &tunnel, runtime, reporter, nil); err != nil {
 		fmt.Fprintf(os.Stderr, "attached HTTP data plane stopped: %v\n", err)
 		os.Exit(1)
 	}

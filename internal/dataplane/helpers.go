@@ -83,19 +83,49 @@ var (
 
 // readPrefaceBounded reads a stream preface within wait when the stream
 // supports read deadlines.
-func readPrefaceBounded(stream io.Reader, rd *bufio.Reader, wait time.Duration) (proto, dst string, err error) {
+func readPrefaceBounded(stream io.Reader, rd *bufio.Reader, wait time.Duration) (streamPreface, error) {
 	if ds, ok := stream.(readDeadlineSetter); ok {
 		if deadlineErr := ds.SetReadDeadline(time.Now().Add(wait)); deadlineErr != nil {
-			return "", "", deadlineErr
+			return streamPreface{}, deadlineErr
 		}
 		//nolint:errcheck // best-effort reset once the preface is read
 		defer ds.SetReadDeadline(time.Time{})
 	}
-	proto, dst, err = readStreamPreface(rd)
+	pre, err := readStreamPreface(rd)
 	if err != nil && os.IsTimeout(err) {
 		err = fmt.Errorf("%w: %w", errPrefaceTimeout, err)
 	}
-	return proto, dst, err
+	return pre, err
+}
+
+// streamPreface is the first line of a stream: the fields the client uses and
+// the trimmed line itself, which stream encryption v2 binds into the stream's
+// frames.
+type streamPreface struct {
+	proto, dst, line string
+}
+
+func readStreamDestination(rd *bufio.Reader) (string, error) {
+	pre, err := readStreamPreface(rd)
+	return pre.dst, err
+}
+
+func readStreamPreface(rd *bufio.Reader) (streamPreface, error) {
+	for {
+		line, readErr := readBoundedLine(rd)
+		if readErr != nil {
+			return streamPreface{}, readErr
+		}
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var pre map[string]string
+		if unmarshalErr := json.Unmarshal([]byte(line), &pre); unmarshalErr != nil {
+			return streamPreface{}, unmarshalErr
+		}
+		return streamPreface{proto: pre["proto"], dst: pre["dst"], line: line}, nil
+	}
 }
 
 // readBoundedLine reads one newline-terminated line of at most maxPrefaceBytes.

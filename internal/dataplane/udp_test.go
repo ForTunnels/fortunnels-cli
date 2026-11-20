@@ -23,6 +23,7 @@ import (
 
 	"github.com/fortunnels/client/internal/config"
 	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/shared/streamcrypto"
 	"github.com/fortunnels/client/shared/wsconn"
 )
 
@@ -31,7 +32,7 @@ func TestStartDataPlaneUDPContext_WrapFailureIsPermanent(t *testing.T) {
 	upgraded := make(chan struct{}, 2)
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := upgrader.Upgrade(w, r, http.Header{headerDataPlaneFeatures: {streamcrypto.FeatureV2}})
 		if err != nil {
 			return
 		}
@@ -60,7 +61,7 @@ func TestStartDataPlaneUDPContext_WrapFailureIsPermanent(t *testing.T) {
 	wrapFailure := errors.New("nonce source failed")
 	originalWrapper := wrapClientStream
 	var wrapperCalls atomic.Int32
-	wrapClientStream = func(io.ReadWriteCloser, string, config.EncryptionSettings) (io.ReadWriteCloser, error) {
+	wrapClientStream = func(io.ReadWriteCloser, string, config.EncryptionSettings, []string) (io.ReadWriteCloser, error) {
 		wrapperCalls.Add(1)
 		return nil, wrapFailure
 	}
@@ -343,7 +344,7 @@ func TestReadUDPPacket_EOF(t *testing.T) {
 	require.Error(t, err, "readUDPPacket() with EOF should return error")
 }
 
-func TestSendUDPPreface(t *testing.T) {
+func TestSendUDPStreamPreface(t *testing.T) {
 	tests := []struct {
 		name     string
 		dst      string
@@ -373,48 +374,48 @@ func TestSendUDPPreface(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			writer := &mockWriter{}
-			err := sendUDPPreface(writer, tt.dst, tt.tunnelID)
+			_, err := sendUDPStreamPreface(writer, reverseUDPPreface{dst: tt.dst, tunnelID: tt.tunnelID})
 			if (err != nil) != tt.wantErr {
-				t.Errorf("sendUDPPreface() error = %v, wantErr %v", err, tt.wantErr)
+				t.Errorf("sendUDPStreamPreface() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			if !tt.wantErr {
 				// Verify JSON preface was written
 				if len(writer.data) == 0 {
-					t.Error("sendUDPPreface() should write data")
+					t.Error("sendUDPStreamPreface() should write data")
 					return
 				}
 				// Verify it ends with newline
 				if writer.data[len(writer.data)-1] != '\n' {
-					t.Error("sendUDPPreface() should end with newline")
+					t.Error("sendUDPStreamPreface() should end with newline")
 				}
 				// Verify it's valid JSON
 				var preface map[string]string
 				jsonData := writer.data[:len(writer.data)-1] // Remove newline
 				if err := json.Unmarshal(jsonData, &preface); err != nil {
-					t.Errorf("sendUDPPreface() wrote invalid JSON: %v", err)
+					t.Errorf("sendUDPStreamPreface() wrote invalid JSON: %v", err)
 				}
 				// Verify fields
 				if preface["dst"] != tt.dst {
-					t.Errorf("sendUDPPreface() dst = %q, want %q", preface["dst"], tt.dst)
+					t.Errorf("sendUDPStreamPreface() dst = %q, want %q", preface["dst"], tt.dst)
 				}
 				if preface["proto"] != "udp" {
-					t.Errorf("sendUDPPreface() proto = %q, want %q", preface["proto"], "udp")
+					t.Errorf("sendUDPStreamPreface() proto = %q, want %q", preface["proto"], "udp")
 				}
 				if preface["tunnel_id"] != tt.tunnelID {
-					t.Errorf("sendUDPPreface() tunnel_id = %q, want %q", preface["tunnel_id"], tt.tunnelID)
+					t.Errorf("sendUDPStreamPreface() tunnel_id = %q, want %q", preface["tunnel_id"], tt.tunnelID)
 				}
 			}
 		})
 	}
 }
 
-func TestSendUDPPreface_WriteError(t *testing.T) {
+func TestSendUDPStreamPreface_WriteError(t *testing.T) {
 	writer := &mockWriter{
 		writeErr: io.ErrClosedPipe,
 	}
-	err := sendUDPPreface(writer, "127.0.0.1:8080", "tunnel-123")
-	require.Error(t, err, "sendUDPPreface() with write error should return error")
+	_, err := sendUDPStreamPreface(writer, reverseUDPPreface{dst: "127.0.0.1:8080", tunnelID: "tunnel-123"})
+	require.Error(t, err, "sendUDPStreamPreface() with write error should return error")
 }
 
 func startUDPEchoBackend(t *testing.T) (addr string, cleanup func()) {
@@ -455,7 +456,7 @@ func TestServeIncomingUDPStream_RoundTrip(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- serveIncomingUDPStream(serverConn, incomingPolicy{})
+		errCh <- serveIncomingUDPStream(serverConn, &incomingPolicy{target: echoAddr})
 	}()
 
 	preface := []byte(`{"dst":"` + echoAddr + `","proto":"udp"}` + "\n")
@@ -479,7 +480,7 @@ func TestServeIncomingUDPStream_NonUDPPreface(t *testing.T) {
 		_, _ = clientConn.Write([]byte(`{"dst":"127.0.0.1:1","proto":"tcp"}` + "\n"))
 		_ = clientConn.Close()
 	}()
-	err := serveIncomingUDPStream(serverConn, incomingPolicy{})
+	err := serveIncomingUDPStream(serverConn, &incomingPolicy{})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "expected udp preface")
 }

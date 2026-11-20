@@ -18,9 +18,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
+	"github.com/fortunnels/client/internal/support"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
@@ -35,6 +35,10 @@ type CreatedTunnel struct {
 }
 
 const maxTunnelErrorBodyBytes = 64 << 10
+
+// maxTunnelResponseBytes bounds a successful tunnel API response body; a
+// legitimate one is a few kilobytes.
+const maxTunnelResponseBytes = 1 << 20
 
 // TunnelCreateError preserves the safe structured server error contract while
 // keeping legacy status/body responses compatible.
@@ -118,7 +122,7 @@ func createTunnelRequest(ctx context.Context, endpoint string, auth requestAuth,
 	}
 
 	var tunnel CreatedTunnel
-	if err := json.NewDecoder(resp.Body).Decode(&tunnel); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTunnelResponseBytes)).Decode(&tunnel); err != nil {
 		return nil, err
 	}
 
@@ -134,20 +138,11 @@ func decodeTunnelCreateError(status int, body []byte) error {
 		}
 		return &TunnelCreateError{
 			Status:  status,
-			Code:    sanitizeTerminalText(apiErr.Code),
-			Message: truncateErrorBody(sanitizeTerminalText(message)),
+			Code:    support.SanitizeTerminalText(apiErr.Code),
+			Message: truncateErrorBody(support.SanitizeTerminalText(message)),
 		}
 	}
-	return &TunnelCreateError{Status: status, Message: truncateErrorBody(sanitizeTerminalText(strings.TrimSpace(string(body))))}
-}
-
-func sanitizeTerminalText(value string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, value)
+	return &TunnelCreateError{Status: status, Message: truncateErrorBody(support.SanitizeTerminalText(strings.TrimSpace(string(body))))}
 }
 
 const maxTunnelErrorBodyRunes = 200
@@ -251,9 +246,9 @@ func PrintTunnelInfoWithOutput(out Output, serverURL string, tunnel *TunnelRespo
 		out = StdOutput{}
 	}
 	out.Printf("✅ Tunnel created successfully!\n")
-	out.Printf("🔗 Public URL: %s\n", rewriteIngressPublicURL(serverURL, tunnel.PublicURL))
-	out.Printf("🆔 Tunnel ID: %s\n", tunnel.ID)
-	out.Printf("📊 Status: %s\n", tunnel.Status)
+	out.Printf("🔗 Public URL: %s\n", support.SanitizeTerminalText(rewriteIngressPublicURL(serverURL, tunnel.PublicURL)))
+	out.Printf("🆔 Tunnel ID: %s\n", support.SanitizeTerminalText(tunnel.ID))
+	out.Printf("📊 Status: %s\n", support.SanitizeTerminalText(tunnel.Status))
 	if tunnel.IsGuest {
 		out.Printf(
 			"ℹ️ Гостевой туннель: срок жизни до %s%s.\n",

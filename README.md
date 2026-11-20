@@ -45,7 +45,7 @@ Open the public HTTPS URL printed by the CLI. It forwards requests to `localhost
 
 3. Run `fortunnels 8000` again. The CLI uses the saved token automatically, and the new tunnel appears in your dashboard.
 
-Keep the token private. For automation, pass it through `FORTUNNELS_TOKEN` or `-token-file` instead of putting it in the command.
+Keep the token private. To keep it out of your shell history, run `fortunnels config add-authtoken --stdin` and paste it, or use `--file <path>`. For automation, pass it through `FORTUNNELS_TOKEN` or `-token-file` instead of putting it in the command.
 
 ## Reserved addresses
 
@@ -77,6 +77,7 @@ Sign in with a CLI token before opening TCP or UDP tunnels. Use the printed host
 
 - `-watch` monitors tunnel status; `-watch-interval 5s` adjusts polling.
 - `-token-file` and `-token-stdin` supply a token for one run. An explicit token takes precedence over the saved token.
+- The client connects only to the address it serves. For webhook gateway destinations on other local ports of the same host, list those ports with `-allow-ports 3001,3002`.
 - `-udp-listen` and `-udp-dst` together select reverse UDP mode. For transport options, see the [CLI documentation](https://fortunnels.ru/docs/cli).
 
 If the public URL returns **502**, first check that `http://localhost:8000` works locally. If authentication fails, check the local config with `fortunnels config check`. That command doesn't contact the server; replace the token in Dashboard → Settings if it expired or was revoked.

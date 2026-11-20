@@ -14,11 +14,17 @@ import (
 	"net"
 	"net/url"
 	"sync"
+	"time"
 
 	dtls "github.com/pion/dtls/v3"
 )
 
 var resolveDTLSServerAddr = net.ResolveUDPAddr
+
+// dtlsHandshakeTimeout bounds the DTLS handshake. pion/dtls has no handshake
+// timeout of its own, so against a filtered port or a silent server the first
+// write would block forever while local datagrams are dropped.
+const dtlsHandshakeTimeout = 15 * time.Second
 
 const (
 	maxDTLSRecordPayload = 8137
@@ -95,17 +101,33 @@ func startDTLSDataPlaneUDPContext(
 		}
 	}()
 	defer close(stopCloser)
+	if handshakeErr := handshakeDTLS(ctx, conn, dtlsHandshakeTimeout); handshakeErr != nil {
+		return handshakeErr
+	}
 	// bootstrap with destination
 	b, err := dtlsBootstrapRecord(authToken, tunnelID, udpDst)
 	if err != nil {
 		return err
 	}
-	// The handshake may complete lazily on the first write, so certificate
-	// failures can surface here rather than from the dial.
 	if _, err := conn.Write(b); err != nil {
 		return classifyTransportDialError(err)
 	}
 	return runDTLSUDPSession(ctx, conn, uc, defaultDTLSUDPSessionOptions())
+}
+
+// handshakeDTLS completes the handshake within timeout. A timeout is
+// retryable, so the reconnect loop redials; a certificate failure is
+// permanent.
+func handshakeDTLS(ctx context.Context, conn *dtls.Conn, timeout time.Duration) error {
+	handshakeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := conn.HandshakeContext(handshakeCtx); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return classifyTransportDialError(fmt.Errorf("dtls handshake: %w", err))
+	}
+	return nil
 }
 
 func writeUDPDatagramRecord(w io.Writer, payload []byte) error {

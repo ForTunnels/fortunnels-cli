@@ -68,7 +68,8 @@ func TestReverseUDPReconnectsAndForwardsAfterStreamInterruption(t *testing.T) {
 		}
 		defer stream.Close()
 
-		proto, destination, prefaceErr := readStreamPreface(bufio.NewReader(stream))
+		pre, prefaceErr := readStreamPreface(bufio.NewReader(stream))
+		proto, destination := pre.proto, pre.dst
 		if prefaceErr != nil {
 			select {
 			case fixtureErrors <- prefaceErr:

@@ -12,46 +12,6 @@ import (
 	"github.com/fortunnels/client/internal/support"
 )
 
-func clearSensitiveArgs(flags secretFlagSet) {
-	type entry struct {
-		provided bool
-		names    []string
-	}
-	entries := []entry{
-		{flags.token, []string{"-token", "--token"}},
-		{flags.password, []string{"-pass", "--pass"}},
-		{flags.psk, []string{"-psk", "--psk"}},
-		{flags.dpAuthToken, []string{"-dp-auth-token", "--dp-auth-token"}},
-		{flags.dpAuthSecret, []string{"-dp-auth-secret", "--dp-auth-secret"}},
-	}
-	for _, entry := range entries {
-		if entry.provided {
-			redactArgs(entry.names)
-		}
-	}
-}
-
-// redactArgs blanks the value of every os.Args occurrence of the named flags.
-func redactArgs(names []string) {
-	for i := 1; i < len(os.Args); i++ {
-		for _, name := range names {
-			redactArgAt(i, name)
-		}
-	}
-}
-
-func redactArgAt(i int, name string) {
-	arg := os.Args[i]
-	switch {
-	case arg == name:
-		if i+1 < len(os.Args) && !strings.HasPrefix(os.Args[i+1], "-") {
-			os.Args[i+1] = ""
-		}
-	case strings.HasPrefix(arg, name+"="):
-		os.Args[i] = name + "="
-	}
-}
-
 type secretFlagSet struct {
 	login        bool
 	token        bool

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/fortunnels/client/internal/support"
@@ -17,6 +19,11 @@ type TunnelSelection struct {
 	Protocol   string
 	TargetAddr string
 	URL        string
+	// AllowPorts is the raw --allow-ports list; AllowedPorts holds its parsed
+	// ports, the only ports besides the target port that server-opened streams
+	// may reach on the target host.
+	AllowPorts   string
+	AllowedPorts []int
 }
 
 var (
@@ -28,6 +35,31 @@ func registerTunnelFlags(fs *flag.FlagSet, s *TunnelSelection) {
 	fs.StringVar(&s.TargetAddr, "local", s.TargetAddr, "Target address to tunnel")
 	fs.StringVar(&s.Protocol, "protocol", s.Protocol, "Protocol (http, https, tcp, udp)")
 	fs.StringVar(&s.URL, "url", "", "Reserved address to serve, e.g. myapp.<domain>, tcp://<host>:<port> or udp://<host>:<port>")
+	fs.StringVar(&s.AllowPorts, "allow-ports", "",
+		"Comma-separated extra ports on the target host the server may connect to, e.g. 3001,3002 for webhook gateway local-port destinations")
+}
+
+var errAllowPorts = errors.New("invalid --allow-ports")
+
+// ParseAllowedPorts parses a comma-separated --allow-ports list. Every entry
+// must be a decimal port in 1-65535; duplicates are dropped.
+func ParseAllowedPorts(list string) ([]int, error) {
+	list = strings.TrimSpace(list)
+	if list == "" {
+		return nil, nil
+	}
+	var ports []int
+	for _, field := range strings.Split(list, ",") {
+		field = strings.TrimSpace(field)
+		port, err := strconv.Atoi(field)
+		if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != field {
+			return nil, fmt.Errorf("%w: %q is not a port in 1-65535", errAllowPorts, field)
+		}
+		if !slices.Contains(ports, port) {
+			ports = append(ports, port)
+		}
+	}
+	return ports, nil
 }
 
 func validatePositionalArgs(args []string) error {
