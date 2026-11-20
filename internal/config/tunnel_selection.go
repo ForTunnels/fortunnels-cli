@@ -50,42 +50,35 @@ func validatePositionalArgs(args []string) error {
 	return nil
 }
 
-func (s *TunnelSelection) applyCreationPositionals(args []string, local, protocol bool) {
-	switch len(args) {
-	case 0:
-		return
-	case 1:
-		s.handleSingleArg(args[0], local, protocol)
-	default:
-		s.handleProtocolAndAddrArgs(args[0], args[1], local, protocol)
+func (s *TunnelSelection) applyCreationPositionals(args []string, local, protocol bool) error {
+	if len(args) == 0 {
+		return nil
 	}
-}
-
-func (s *TunnelSelection) handleSingleArg(arg string, local, protocol bool) {
-	if p := support.ParsePort(arg); p != "" {
-		setSelectionIfMissing(&s.Protocol, protocol, protoHTTP)
-		setSelectionIfMissing(&s.TargetAddr, local, targetForPort(s.Protocol, p))
-		return
+	selectedProtocol := protoHTTP
+	if len(args) == 2 {
+		selectedProtocol = strings.ToLower(args[0])
+		if err := validateProtocolFlag(selectedProtocol); err != nil {
+			return err
+		}
+	} else if only := strings.ToLower(args[0]); isSupportedProtocol(only) {
+		// A lone protocol word selects the protocol; the missing target is
+		// reported later by the per-protocol "target address is required" check.
+		setSelectionIfMissing(&s.Protocol, protocol, only)
+		return nil
 	}
-	if support.LooksLikeHostPort(arg) {
-		setSelectionIfMissing(&s.Protocol, protocol, protoHTTP)
-		setSelectionIfMissing(&s.TargetAddr, local, arg)
+	setSelectionIfMissing(&s.Protocol, protocol, selectedProtocol)
+	if local {
+		return nil
 	}
-}
-
-func (s *TunnelSelection) handleProtocolAndAddrArgs(protoArg, addrArg string, local, protocol bool) {
-	argProto := strings.ToLower(protoArg)
-	if !isSupportedProtocol(argProto) {
-		return
+	target := args[len(args)-1]
+	if port := support.ParsePort(target); port != "" {
+		target = targetForPort(s.Protocol, port)
 	}
-	setSelectionIfMissing(&s.Protocol, protocol, argProto)
-	if p := support.ParsePort(addrArg); p != "" {
-		setSelectionIfMissing(&s.TargetAddr, local, targetForPort(s.Protocol, p))
-		return
+	if err := validateTargetAddress(target); err != nil {
+		return err
 	}
-	if support.LooksLikeHostPort(addrArg) {
-		setSelectionIfMissing(&s.TargetAddr, local, addrArg)
-	}
+	s.TargetAddr = target
+	return nil
 }
 
 func setSelectionIfMissing(selection *string, provided bool, value string) {

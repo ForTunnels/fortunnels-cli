@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -264,50 +265,57 @@ func runWebhookWaitOrAssert(args []string, assert bool) int {
 		return exitError
 	}
 
-	deadline := time.Now().Add(time.Duration(*timeoutMS) * time.Millisecond)
-	step := *timeoutMS
-	if step > maxServerWaitMS {
-		step = maxServerWaitMS
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(*timeoutMS)*time.Millisecond)
+	defer cancel()
+	resp, err := pollWebhookEvent(ctx, client, webhookapi.WaitRequest{
+		EndpointID: *ep, Cursor: *cursor, TimeoutMS: maxServerWaitMS, Matcher: matcher,
+	})
+	if webhookWaitExpired(ctx, resp, err) {
+		fmt.Fprintf(os.Stderr, "no matching event within %d ms\n", *timeoutMS)
+		return exitFail
 	}
-	curr := *cursor
+	if err != nil {
+		return webhookErrorExit(name+" failed", err)
+	}
+	ev := resp.Event
+	if assert && *assertStat != 0 && ev.Status != *assertStat {
+		fmt.Fprintf(os.Stderr, "assertion failed: status=%d want=%d event_id=%s\n", ev.Status, *assertStat, ev.ID)
+		return exitFail
+	}
+	fmt.Printf("matched event_id=%s method=%s path=%s status=%d\n", ev.ID, ev.Method, ev.Path, ev.Status)
+	if resp.Cursor != "" {
+		fmt.Printf("cursor=%s\n", resp.Cursor)
+	}
+	return exitOK
+}
+
+func webhookWaitExpired(ctx context.Context, resp webhookapi.WaitResponse, err error) bool {
+	if err == nil {
+		return !resp.Matched || resp.Event == nil
+	}
+	return errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded)
+}
+
+// pollWebhookEvent retries server-side timeouts within the command deadline.
+func pollWebhookEvent(ctx context.Context, client *webhookapi.Client, req webhookapi.WaitRequest) (webhookapi.WaitResponse, error) {
+	deadline, _ := ctx.Deadline()
+	step := req.TimeoutMS
 	backoff := 200 * time.Millisecond
-	for {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			fmt.Fprintf(os.Stderr, "no matching event within %d ms\n", *timeoutMS)
-			return exitFail
-		}
-		waitMS := waitSliceMS(remaining, step)
-		resp, err := client.Wait(context.Background(), webhookapi.WaitRequest{
-			EndpointID: *ep, Cursor: curr, TimeoutMS: waitMS, Matcher: matcher,
-		})
-		if err == nil {
-			if !resp.Matched || resp.Event == nil {
-				fmt.Fprintf(os.Stderr, "no matching event within %d ms\n", *timeoutMS)
-				return exitFail
-			}
-			ev := resp.Event
-			if assert && *assertStat != 0 && ev.Status != *assertStat {
-				fmt.Fprintf(os.Stderr, "assertion failed: status=%d want=%d event_id=%s\n", ev.Status, *assertStat, ev.ID)
-				return exitFail
-			}
-			fmt.Printf("matched event_id=%s method=%s path=%s status=%d\n", ev.ID, ev.Method, ev.Path, ev.Status)
-			if resp.Cursor != "" {
-				fmt.Printf("cursor=%s\n", resp.Cursor)
-			}
-			return exitOK
-		}
+	for ctx.Err() == nil {
+		req.TimeoutMS = waitSliceMS(time.Until(deadline), step)
+		resp, err := client.Wait(ctx, req)
 		if !webhookapi.IsTimeout(err) {
-			return webhookErrorExit(name+" failed", err)
+			return resp, err
 		}
-		if waitMS >= step {
-			// Server-side slice expired; back off briefly and re-query.
-			time.Sleep(backoff)
-			if backoff < 2*time.Second {
-				backoff *= 2
+		if req.TimeoutMS == step && time.Until(deadline) > backoff {
+			select {
+			case <-ctx.Done():
+			case <-time.After(backoff):
+				backoff = min(backoff*2, 2*time.Second)
 			}
 		}
 	}
+	return webhookapi.WaitResponse{}, ctx.Err()
 }
 
 // waitSliceMS is the server-side wait of the next request: the time left until

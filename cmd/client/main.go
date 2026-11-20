@@ -97,6 +97,9 @@ func writeWorkflowError(output io.Writer, err error) {
 func parseConfig() (*config.Config, error) {
 	config.SetDefaultServerURL(defaultServerURL)
 	cfg, err := config.Parse()
+	if config.IsTargetValidationError(err) {
+		return nil, &exitCodeError{code: 2, err: fmt.Errorf("❌ %w", err)}
+	}
 	if err != nil {
 		return nil, err
 	}

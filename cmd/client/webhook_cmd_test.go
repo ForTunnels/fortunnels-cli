@@ -311,7 +311,8 @@ func TestWebhookMockCreateAndList(t *testing.T) {
 }
 
 func TestWebhookMockUpdateAndDelete(t *testing.T) {
-	url := newWebhookTestEnv(t, &webhookTestServer{rules: []map[string]any{{"id": "rule-1", "version": 1}}})
+	server := &webhookTestServer{rules: []map[string]any{{"id": "rule-1", "version": 1, "max_uses": 3}}}
+	url := newWebhookTestEnv(t, server)
 	code, out, _ := captureCLI(t, "mock", "update", "--api-url", url, "--api-token", "test-token",
 		"--endpoint", "ep-1", "--rule", "rule-1", "--status", "202", "--version", "1")
 	if code != exitOK {
@@ -319,6 +320,12 @@ func TestWebhookMockUpdateAndDelete(t *testing.T) {
 	}
 	if !strings.Contains(out, "updated rule=rule-1 version=2") {
 		t.Fatalf("unexpected update output: %q", out)
+	}
+	server.mu.Lock()
+	updated := server.updated
+	server.mu.Unlock()
+	if _, present := updated["max_uses"]; updated == nil || present {
+		t.Fatalf("status update must omit max_uses, got %#v", updated)
 	}
 	code, out, _ = captureCLI(t, "mock", "delete", "--api-url", url, "--api-token", "test-token",
 		"--endpoint", "ep-1", "--rule", "rule-1")

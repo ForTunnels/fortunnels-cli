@@ -126,7 +126,6 @@ func (changes *webhookMockUpdateChanges) apply(fs *flag.FlagSet, existing *webho
 		PathMode: existing.PathMode,
 		Path:     existing.Path,
 		Response: existing.Response,
-		MaxUses:  existing.MaxUses,
 		Version:  existing.Version,
 	}
 	fs.Visit(func(f *flag.Flag) {

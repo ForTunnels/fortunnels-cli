@@ -122,3 +122,25 @@ func TestParseConfig_ValidationFailureReturnsExitCode2(t *testing.T) {
 		t.Fatalf("validation error = %q, want the existing error marker", err)
 	}
 }
+
+func TestParseConfig_TargetValidationReturnsExitCode2(t *testing.T) {
+	oldArgs, oldFlag := os.Args, flag.CommandLine
+	t.Cleanup(func() { os.Args, flag.CommandLine = oldArgs, oldFlag })
+	for _, args := range [][]string{
+		{"tcp", "65536"},
+		{"-protocol", "tcp", "-local", "localhost:65536"},
+		{"tcp", "[2001:db8::gg]:8000"},
+		{"-protocol", "tcp", "-local", "[2001:db8::gg]:8000"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			flag.CommandLine = flag.NewFlagSet("client", flag.ContinueOnError)
+			flag.CommandLine.SetOutput(io.Discard)
+			os.Args = append([]string{"client"}, args...)
+
+			_, err := parseConfig()
+			if got := exitCodeFor(err); got != 2 || !config.IsTargetValidationError(err) {
+				t.Fatalf("parseConfig() exit=%d error=%v, want target validation error with exit 2", got, err)
+			}
+		})
+	}
+}
