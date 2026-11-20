@@ -17,7 +17,7 @@ import (
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
-// RecoveryClient uses the same authenticated client for provisioning and attachment.
+// RecoveryClient uses the owner's authenticated client to request tunnel attachments.
 type RecoveryClient struct {
 	serverURL string
 	auth      requestAuth
@@ -46,11 +46,6 @@ func (a requestAuth) do(req *http.Request) (*http.Response, error) {
 // NewRecoveryClient binds account credentials to a tunnel server.
 func NewRecoveryClient(serverURL string, client *http.Client, bearer, csrf string) RecoveryClient {
 	return RecoveryClient{serverURL: serverURL, auth: requestAuth{client: client, bearer: bearer, csrf: csrf}}
-}
-
-// Provision creates a tunnel that can be attached again by its owner.
-func (c RecoveryClient) Provision(ctx context.Context, target, protocol, owner string) (*CreatedTunnel, error) {
-	return createTunnelRequest(ctx, c.serverURL+"/api/tunnels/reusable", c.auth, tunnelCreationBody(target, protocol, owner))
 }
 
 // TunnelAttachment contains the owned tunnel and headers for its one data-plane upgrade.

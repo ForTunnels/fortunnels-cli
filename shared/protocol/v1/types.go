@@ -152,6 +152,9 @@ type TunnelCreateRequest struct {
 	TLSServerName         string `json:"tls_server_name,omitempty"`
 	DisableSPAShim        *bool  `json:"disable_spa_shim,omitempty"`
 	IsPublic              *bool  `json:"is_public,omitempty"`
+	// URL asks for a reserved public address: label.<domain> or an http(s)
+	// URL for HTTP, tcp://host:port or udp://host:port for TCP and UDP.
+	URL string `json:"url,omitempty"`
 }
 
 const (

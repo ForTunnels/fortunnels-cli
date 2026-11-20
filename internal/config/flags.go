@@ -206,9 +206,7 @@ func Parse() (*Config, error) {
 	if err := validatePositionalArgs(remaining); err != nil {
 		return nil, err
 	}
-	if err := cfg.applyTunnelSelection(fs, remaining, localProvided, protocolProvided); err != nil {
-		return nil, err
-	}
+	cfg.TunnelSelection.applyCreationPositionals(remaining, localProvided, protocolProvided)
 
 	if err := applyDurationFlags(cfg, &durations); err != nil {
 		return nil, err
@@ -345,7 +343,6 @@ var booleanCLIArgs = map[string]struct{}{
 	"pass-stdin":           {},
 	"token-stdin":          {},
 	"watch":                {},
-	"keep-tunnel":          {},
 	"encrypt":              {},
 	"psk-stdin":            {},
 	"dp-auth-token-stdin":  {},

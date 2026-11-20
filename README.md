@@ -47,17 +47,19 @@ Open the public HTTPS URL printed by the CLI. It forwards requests to `localhost
 
 Keep the token private. For automation, pass it through `FORTUNNELS_TOKEN` or `-token-file` instead of putting it in the command.
 
-## Keep a tunnel across restarts
+## Reserved addresses
 
-Sign in as the owner, start your local service, and run:
+A reserved address is a public address that belongs to your account and outlives any single tunnel. Reserving needs a paid plan; the plan sets how many addresses you can hold. Reserve an HTTP address by renaming a tunnel's subdomain in the dashboard or by passing a free label to `--url`. Reserve a TCP or UDP port from a running tunnel with **Reserve address** on the Tunnels page; the server picks ports, you do not.
+
+Sign in, start your local service, and pass the address with `--url`:
 
 ```sh
-fortunnels --keep-tunnel http 8080
+fortunnels http 8080 --url myapp.<domain>
+fortunnels tcp 22 --url tcp://<host>:<port>
+fortunnels udp 27015 --url udp://<host>:<port>
 ```
 
-Save the tunnel ID printed alongside the public URL. After stopping the CLI or restarting the machine, start the local service and run `fortunnels --tunnel-id ID` with the same account. The CLI uses the saved protocol and target. The same public URL starts serving when the client reports that it has attached.
-
-The address stays reserved while the saved tunnel is offline and unexpired. If the first client is still connected, the second waits for it to release the tunnel. Use the dashboard to delete a saved tunnel you no longer need. This works for HTTP, HTTPS, TCP, and public UDP.
+After you stop the CLI, restart it, or reboot, the same command serves the same address. If another client is still using the address, the CLI waits up to two minutes for it to be released (for example after a crash) and then stops with a hint. If a downgrade left the reservation above your plan limit, the CLI reports that it is frozen and tells you to release other addresses or change the plan. Release addresses you no longer need in the dashboard's reserved addresses section.
 
 ## CLI reference
 

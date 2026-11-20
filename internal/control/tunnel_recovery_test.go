@@ -26,12 +26,6 @@ func TestRecovery_OwnerHeadersAndExactRoutes(t *testing.T) {
 			assert.Equal(t, "owner", session.Value)
 		}
 		switch r.URL.Path {
-		case "/api/tunnels/reusable":
-			var request protocolv1.TunnelCreateRequest
-			assert.NoError(t, json.NewDecoder(r.Body).Decode(&request))
-			assert.Equal(t, "localhost:8080", request.TargetAddr)
-			w.WriteHeader(http.StatusCreated)
-			assert.NoError(t, json.NewEncoder(w).Encode(CreatedTunnel{TunnelResponse: TunnelResponse{ID: "saved"}}))
 		case "/api/tunnels/saved/attach":
 			assert.NoError(t, json.NewEncoder(w).Encode(protocolv1.TunnelAttachmentResponse{
 				Tunnel: TunnelResponse{ID: "saved", PublicURL: "https://saved.example.test"},
@@ -49,9 +43,7 @@ func TestRecovery_OwnerHeadersAndExactRoutes(t *testing.T) {
 	require.NoError(t, err)
 	jar.SetCookies(endpoint, []*http.Cookie{{Name: "session", Value: "owner"}})
 	client := NewRecoveryClient(server.URL, &http.Client{Jar: jar}, "", "csrf")
-	created, err := client.Provision(t.Context(), "localhost:8080", "http", "")
-	require.NoError(t, err)
-	grant, err := client.Attach(t.Context(), created.ID)
+	grant, err := client.Attach(t.Context(), "saved")
 	require.NoError(t, err)
 	require.Equal(t, "session=owner", grant.Headers.Get("Cookie"))
 	require.Equal(t, "proof", grant.Headers.Get("X-Fortunnels-DP-Auth"))
