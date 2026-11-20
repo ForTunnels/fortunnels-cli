@@ -103,9 +103,6 @@ func parseConfig() (*config.Config, error) {
 	if err := config.Validate(cfg); err != nil {
 		return nil, &exitCodeError{code: 2, err: fmt.Errorf("❌ %w", err)}
 	}
-	if cfg.TunnelID != "" {
-		return cfg, nil
-	}
 	if err := ensureHTTPHasTarget(cfg); err != nil {
 		return nil, err
 	}
@@ -119,9 +116,6 @@ func parseConfig() (*config.Config, error) {
 }
 
 func runClientWorkflow(cfg *config.Config) error {
-	if cfg.PreservesTunnel() {
-		return runRecoveryWorkflow(cfg)
-	}
 	fmt.Printf("Creating tunnel for %s://%s\n", cfg.Protocol, cfg.TargetAddr)
 	fmt.Printf("Connecting to server: %s\n", cfg.ServerURL)
 
@@ -130,20 +124,14 @@ func runClientWorkflow(cfg *config.Config) error {
 		return fmt.Errorf("❌ Authentication failed: %w", err)
 	}
 
-	created, err := ctrl.CreateTunnelWithClient(
-		cfg.ServerURL,
-		cfg.TargetAddr,
-		cfg.Protocol,
-		cfg.UserID,
-		httpClient,
-		bearer,
-		csrf,
+	created, err := ctrl.CreateTunnelWithRetry(
+		context.Background(), newCreateRequest(cfg, httpClient, bearer, csrf), ctrl.DefaultInUseRetry(), nil,
 	)
 	if err != nil {
 		if authErr := auth.MapCreateTunnelAuthError(err, bearer, cfg.TokenFromConfigFile, cfg.Protocol); authErr != nil {
 			return fmt.Errorf("❌ Authentication failed: %w", authErr)
 		}
-		return clierrors.HandleTunnelCreationError(err, cfg.ServerURL, cfg.Protocol, cfg.TargetAddr)
+		return withReservationHint(clierrors.HandleTunnelCreationError(err, cfg.ServerURL, cfg.Protocol, cfg.TargetAddr))
 	}
 
 	tun := &created.TunnelResponse

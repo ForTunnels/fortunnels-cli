@@ -100,6 +100,8 @@ func createTunnelRequest(ctx context.Context, endpoint string, auth requestAuth,
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// Without Accept the server answers plan denials with an HTML page instead of the JSON error code.
+	req.Header.Set("Accept", "application/json")
 	resp, err := auth.do(req)
 	if err != nil {
 		return nil, err
