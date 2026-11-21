@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/fortunnels/client/internal/config"
+	sec "github.com/fortunnels/client/internal/security"
 )
 
 const (
@@ -103,6 +104,7 @@ func readPrefaceBounded(stream io.Reader, rd *bufio.Reader, wait time.Duration) 
 // frames.
 type streamPreface struct {
 	proto, dst, line string
+	psk, pskSalt     string
 }
 
 func readStreamDestination(rd *bufio.Reader) (string, error) {
@@ -120,12 +122,37 @@ func readStreamPreface(rd *bufio.Reader) (streamPreface, error) {
 		if line == "" {
 			continue
 		}
-		var pre map[string]string
-		if unmarshalErr := json.Unmarshal([]byte(line), &pre); unmarshalErr != nil {
-			return streamPreface{}, unmarshalErr
-		}
-		return streamPreface{proto: pre["proto"], dst: pre["dst"], line: line}, nil
+		return decodeStreamPreface(line)
 	}
+}
+
+func decodeStreamPreface(line string) (streamPreface, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(line), &fields); err != nil {
+		return streamPreface{}, err
+	}
+	pre := streamPreface{line: line}
+	for name, value := range fields {
+		var text string
+		err := json.Unmarshal(value, &text)
+		switch name {
+		case sec.StreamFieldVersion:
+			pre.psk = text
+		case sec.StreamFieldSalt:
+			pre.pskSalt = text
+		default:
+			if err != nil {
+				return streamPreface{}, err
+			}
+		}
+		if name == "proto" {
+			pre.proto = text
+		}
+		if name == "dst" {
+			pre.dst = text
+		}
+	}
+	return pre, nil
 }
 
 // readBoundedLine reads one newline-terminated line of at most maxPrefaceBytes.

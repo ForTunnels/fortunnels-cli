@@ -22,8 +22,8 @@ import (
 	"github.com/xtaci/smux"
 
 	"github.com/fortunnels/client/internal/config"
+	sec "github.com/fortunnels/client/internal/security"
 	"github.com/fortunnels/client/internal/support"
-	"github.com/fortunnels/client/shared/streamcrypto"
 	"github.com/fortunnels/client/shared/wsconn"
 )
 
@@ -32,7 +32,7 @@ func TestStartDataPlaneUDPContext_WrapFailureIsPermanent(t *testing.T) {
 	upgraded := make(chan struct{}, 2)
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, http.Header{headerDataPlaneFeatures: {streamcrypto.FeatureV2}})
+		conn, err := upgrader.Upgrade(w, r, http.Header{headerDataPlaneFeatures: {dataPlaneFeatureUDPFlowV1}})
 		if err != nil {
 			return
 		}
@@ -61,7 +61,7 @@ func TestStartDataPlaneUDPContext_WrapFailureIsPermanent(t *testing.T) {
 	wrapFailure := errors.New("nonce source failed")
 	originalWrapper := wrapClientStream
 	var wrapperCalls atomic.Int32
-	wrapClientStream = func(io.ReadWriteCloser, string, config.EncryptionSettings, []string) (io.ReadWriteCloser, error) {
+	wrapClientStream = func(io.ReadWriteCloser, string, config.EncryptionSettings, *sec.ClientStreamNegotiation) (io.ReadWriteCloser, error) {
 		wrapperCalls.Add(1)
 		return nil, wrapFailure
 	}

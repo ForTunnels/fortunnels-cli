@@ -82,6 +82,18 @@ Sign in with a CLI token before opening TCP or UDP tunnels. Use the printed host
 
 If the public URL returns **502**, first check that `http://localhost:8000` works locally. If authentication fails, check the local config with `fortunnels config check`. That command doesn't contact the server; replace the token in Dashboard → Settings if it expired or was revoked.
 
+### Stream encryption
+
+`--encrypt` protects payloads between the CLI and an encrypting ForTunnels server using a shared data-plane secret. With an upgraded server, negotiated v2 detects replayed and reordered frames. The server decrypts the payload before forwarding it.
+
+Once every peer supports v2, enable `tunnel.encryption_require_v2` on the encrypting server and start the client with `--encrypt-require-v2`.
+
+```sh
+fortunnels 8000 --encrypt --psk-file ./dataplane.psk --encrypt-require-v2
+```
+
+Put the server's data-plane secret in the protected PSK file. With strict mode off, an older peer can use v1-compatible framing. See [the security policy](SECURITY.md) for the trust boundary and secret handling.
+
 ## Build from source
 
 From a clone of this repository, run the following with the Go toolchain specified in [go.mod](go.mod):

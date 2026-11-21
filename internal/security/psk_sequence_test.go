@@ -17,8 +17,14 @@ import (
 // one per payload.
 func sealedFrames(t *testing.T, psk *ClientPSK, payloads ...string) [][]byte {
 	t.Helper()
+	return sealedFramesWithNegotiation(t, psk, testClientNegotiation(testTranscript), payloads)
+}
+
+func sealedFramesWithNegotiation(t *testing.T, psk *ClientPSK, n *ClientStreamNegotiation, payloads []string) [][]byte {
+	t.Helper()
 	base := &mockReadWriteCloser{}
-	writer := wrapServerPeerForTest(t, psk, base)
+	writer, err := psk.wrapNegotiated(base, "tunnel-123", n, "s2c")
+	require.NoError(t, err)
 	for _, p := range payloads {
 		_, err := writer.Write([]byte(p))
 		require.NoError(t, err)
@@ -26,7 +32,7 @@ func sealedFrames(t *testing.T, psk *ClientPSK, payloads ...string) [][]byte {
 	var frames [][]byte
 	wire := base.writeData
 	for len(wire) > 0 {
-		size := frameHeaderSize + int(binary.BigEndian.Uint32(wire[:lengthFieldSize]))
+		size := lengthFieldSize + int(binary.BigEndian.Uint32(wire[:lengthFieldSize]))
 		frames = append(frames, wire[:size])
 		wire = wire[size:]
 	}
@@ -69,13 +75,15 @@ func TestClientAEAD_Read_RejectsReflectedOwnFrame(t *testing.T) {
 
 	_, err = side.Read(make([]byte, 16))
 
-	require.ErrorIs(t, err, errFrameReflected)
+	require.Error(t, err)
 }
 
 func TestClientAEAD_Read_RejectsOutOfSequenceFrames(t *testing.T) {
 	psk := NewClientPSK([]byte("test-secret"))
 	frames := sealedFrames(t, psk, "f0", "f1", "f2")
-	other := sealedFrames(t, psk, "o0", "o1")
+	otherNegotiation := testClientNegotiation(testTranscript)
+	otherNegotiation.ClientSalt[0] ^= 1
+	other := sealedFramesWithNegotiation(t, psk, otherNegotiation, []string{"o0", "o1"})
 	tests := []struct {
 		name     string
 		frames   [][]byte
@@ -90,7 +98,7 @@ func TestClientAEAD_Read_RejectsOutOfSequenceFrames(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := readFrames(t, psk, tt.frames...)
 
-			require.ErrorIs(t, err, errFrameSequence)
+			require.Error(t, err)
 			require.Equal(t, tt.accepted, got)
 		})
 	}

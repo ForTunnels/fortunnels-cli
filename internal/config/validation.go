@@ -227,6 +227,9 @@ func validTargetHost(host string, bracketed bool) bool {
 }
 
 func enforceEncryptionRequirements(cfg *Config) error {
+	if cfg.EncryptRequireV2 && !cfg.Encrypt {
+		return errEncryptRequireV2
+	}
 	if !cfg.Encrypt {
 		return nil
 	}
@@ -239,6 +242,8 @@ func enforceEncryptionRequirements(cfg *Config) error {
 	}
 	return nil
 }
+
+var errEncryptRequireV2 = errors.New("--encrypt-require-v2 requires --encrypt")
 
 func warnOnSensitiveFlagUsage(cfg *Config) {
 	type secretFlag struct {
