@@ -92,7 +92,7 @@ func TestWrapClientStream(t *testing.T) {
 			Enabled: false,
 		}
 
-		result, err := WrapClientStream(stream, "tunnel-123", enc, []string{`{"dst":"127.0.0.1:80","proto":"tcp"}`})
+		result, err := WrapClientStream(stream, "tunnel-123", enc, nil)
 		require.NoError(t, err)
 		if result != stream {
 			t.Error("WrapClientStream() should return original stream when encryption is disabled")
@@ -106,7 +106,7 @@ func TestWrapClientStream(t *testing.T) {
 			PSK:     "test-secret-key",
 		}
 
-		result, err := WrapClientStream(stream, "tunnel-123", enc, []string{`{"dst":"127.0.0.1:80","proto":"tcp"}`})
+		result, err := WrapClientStream(stream, "tunnel-123", enc, nil)
 		require.NoError(t, err)
 		if result == stream {
 			t.Error("WrapClientStream() should return wrapped stream when encryption is enabled")
@@ -126,7 +126,7 @@ func TestWrapClientStream(t *testing.T) {
 			PSK:     "",
 		}
 
-		result, err := WrapClientStream(stream, "tunnel-123", enc, []string{`{"dst":"127.0.0.1:80","proto":"tcp"}`})
+		result, err := WrapClientStream(stream, "tunnel-123", enc, nil)
 		// Config validation already requires a PSK; the stream fails closed too.
 		require.Error(t, err)
 		require.Nil(t, result)

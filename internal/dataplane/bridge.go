@@ -20,7 +20,6 @@ import (
 
 	"github.com/fortunnels/client/internal/config"
 	sec "github.com/fortunnels/client/internal/security"
-	"github.com/fortunnels/client/shared/streamcrypto"
 )
 
 // SafeClose closes the given io.Closer and logs any error.
@@ -33,16 +32,17 @@ func SafeClose(c io.Closer) {
 	}
 }
 
-// WrapClientStream wraps the stream with stream encryption v2 when encryption
-// is enabled. setup holds the stream's plaintext setup lines without newlines
-// (the preface and, on a server-opened TCP stream, the setup ack); their
-// streamcrypto.Transcript is bound into every frame, as the server does.
-func WrapClientStream(s io.ReadWriteCloser, tunnelID string, enc config.EncryptionSettings, setup []string) (io.ReadWriteCloser, error) {
+// WrapClientStream applies the framing selected by the stream's negotiation.
+// It refuses legacy framing when encryption is enabled and RequireV2 is set.
+func WrapClientStream(s io.ReadWriteCloser, tunnelID string, enc config.EncryptionSettings, negotiation *sec.ClientStreamNegotiation) (io.ReadWriteCloser, error) {
 	if !enc.Enabled {
 		return s, nil
 	}
+	if enc.RequireV2 && (negotiation == nil || !negotiation.V2) {
+		return nil, errStreamV2Required
+	}
 	mgr := sec.NewClientPSK([]byte(enc.PSK))
-	wrapped, err := mgr.Wrap(s, tunnelID, streamcrypto.Transcript(setup...))
+	wrapped, err := mgr.WrapStream(s, tunnelID, negotiation)
 	if err != nil {
 		return nil, fmt.Errorf("wrap client stream: %w", err)
 	}
@@ -52,6 +52,8 @@ func WrapClientStream(s io.ReadWriteCloser, tunnelID string, enc config.Encrypti
 var wrapClientStream = WrapClientStream
 
 var errDestinationNotAllowed = errors.New("stream destination is not the configured target")
+
+var errStreamV2Required = errors.New("per-stream v2 encryption is required")
 
 // incomingPolicy is what a client enforces on streams the server opens: where
 // they may connect and whether their payload carries the PSK layer.
@@ -152,18 +154,34 @@ func isASCII(s string) bool {
 // setupAck is the ack of a server-opened TCP stream whose backend is connected.
 const setupAck = `{"ok":true}`
 
-// newSetupAck returns the setup ack line without its newline. An encrypted
-// stream's ack adds a random client nonce, so the stream's transcript holds
-// randomness from both sides.
-func newSetupAck(enc config.EncryptionSettings) (string, error) {
+func incomingStreamNegotiation(pre *streamPreface, enc config.EncryptionSettings) (*sec.ClientStreamNegotiation, error) {
 	if !enc.Enabled {
+		return nil, nil
+	}
+	if pre.psk != sec.StreamVersionV2 {
+		if enc.RequireV2 {
+			return nil, errStreamV2Required
+		}
+		return &sec.ClientStreamNegotiation{}, nil
+	}
+	serverSalt, err := sec.ParseStreamSalt(pre.pskSalt)
+	if err != nil {
+		return nil, fmt.Errorf("server stream salt: %w", err)
+	}
+	clientSalt, err := sec.NewStreamSalt()
+	if err != nil {
+		return nil, err
+	}
+	return &sec.ClientStreamNegotiation{V2: true, Transcript: []byte(pre.line), ClientSalt: clientSalt, ServerSalt: serverSalt}, nil
+}
+
+// newSetupAck returns the acknowledgement without its newline, including the
+// client's salt when the stream accepted per-stream v2.
+func newSetupAck(n *sec.ClientStreamNegotiation) (string, error) {
+	if n == nil || !n.V2 {
 		return setupAck, nil
 	}
-	cid, err := streamcrypto.NewRandomField()
-	if err != nil {
-		return "", fmt.Errorf("setup ack nonce: %w", err)
-	}
-	line, err := json.Marshal(map[string]any{streamcrypto.ClientNonceField: cid, "ok": true})
+	line, err := json.Marshal(map[string]any{"ok": true, sec.StreamFieldVersion: sec.StreamVersionV2, sec.StreamFieldSalt: sec.EncodeStreamSalt(n.ClientSalt)})
 	if err != nil {
 		return "", fmt.Errorf("setup ack: %w", err)
 	}
@@ -171,11 +189,19 @@ func newSetupAck(enc config.EncryptionSettings) (string, error) {
 }
 
 // setupStream is a server-opened stream after its setup: the raw stream, the
-// reader holding any bytes buffered behind the setup lines, and those lines.
+// reader holding any bytes buffered behind setup, and the negotiated framing.
 type setupStream struct {
-	raw   io.ReadWriteCloser
-	rd    *bufio.Reader
-	lines []string
+	raw         io.ReadWriteCloser
+	rd          *bufio.Reader
+	negotiation sec.ClientStreamNegotiation
+}
+
+func newSetupStream(raw io.ReadWriteCloser, rd *bufio.Reader, n *sec.ClientStreamNegotiation) *setupStream {
+	in := &setupStream{raw: raw, rd: rd}
+	if n != nil {
+		in.negotiation = *n
+	}
+	return in
 }
 
 // splitConn joins the read half of a buffered stream with its write half.
@@ -212,8 +238,8 @@ func (s *securedStream) CloseWrite() error {
 // secureStream wraps the payload that follows the preface and setup ack. Reads
 // go through the stream's reader so bytes already buffered behind the preface
 // are decrypted too.
-func (p *incomingPolicy) secureStream(in setupStream) (*securedStream, error) {
-	secured, err := wrapClientStream(splitConn{Reader: in.rd, Writer: in.raw, Closer: in.raw}, p.tunnelID, p.enc, in.lines)
+func (p *incomingPolicy) secureStream(in *setupStream) (*securedStream, error) {
+	secured, err := wrapClientStream(splitConn{Reader: in.rd, Writer: in.raw, Closer: in.raw}, p.tunnelID, p.enc, &in.negotiation)
 	if err != nil {
 		return nil, err
 	}

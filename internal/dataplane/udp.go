@@ -54,7 +54,7 @@ func serveIncomingUDPStream(stream io.ReadWriteCloser, policy *incomingPolicy) e
 	if err != nil {
 		return err
 	}
-	payloadStream, err := wrapClientStream(splitConn{Reader: rd, Writer: stream, Closer: stream}, policy.tunnelID, policy.enc, []string{pre.line})
+	payloadStream, err := wrapClientStream(splitConn{Reader: rd, Writer: stream, Closer: stream}, policy.tunnelID, policy.enc, nil)
 	if err != nil {
 		return err
 	}
@@ -141,30 +141,12 @@ func StartDataPlaneUDPContext(ctx context.Context, serverURL, tunnelID, dst, lis
 		return permanentError{fmt.Errorf("listen udp: %w", err)}
 	}
 	defer uc.Close()
-	endpoint := dataPlaneEndpoint{serverURL: serverURL, tunnelID: tunnelID, authToken: dpAuthToken, streamV2: enc.Enabled}
+	endpoint := dataPlaneEndpoint{serverURL: serverURL, tunnelID: tunnelID, authToken: dpAuthToken}
 	sess, features, cleanup, err := createDataPlaneSessionWithFeatures(endpoint, runtime)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-	stream, err := sess.OpenStream()
-	if err != nil {
-		return fmt.Errorf("open stream: %w", err)
-	}
-	defer stream.Close()
-	// Flow framing is requested only from a server that advertised it on this
-	// dial; any other server gets today's preface and framing.
-	flowFraming := features.udpFlowV1
-	preface, prefaceErr := sendUDPStreamPreface(stream, reverseUDPPreface{
-		dst: dst, tunnelID: tunnelID, flowFraming: flowFraming, streamID: enc.Enabled,
-	})
-	if prefaceErr != nil {
-		return prefaceErr
-	}
-	wrapped, err := wrapClientStream(stream, tunnelID, enc, []string{preface})
-	if err != nil {
-		return permanentError{fmt.Errorf("wrap UDP stream: %w", err)}
-	}
 	stopCloser := make(chan struct{})
 	go func() {
 		select {
@@ -175,6 +157,15 @@ func StartDataPlaneUDPContext(ctx context.Context, serverURL, tunnelID, dst, lis
 		}
 	}()
 	defer close(stopCloser)
+	flowFraming := features.udpFlowV1
+	wrapped, err := setupReverseUDPStream(sess, reverseUDPPreface{dst: dst, tunnelID: tunnelID, flowFraming: flowFraming}, enc, features)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return err
+	}
+	defer wrapped.Close()
 
 	// stop serving if tunnel was deleted on server (future enhancement via watchTunnelDeleted)
 	errCh := make(chan error, 2)

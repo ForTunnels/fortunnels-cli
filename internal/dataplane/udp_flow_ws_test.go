@@ -22,6 +22,7 @@ import (
 	"github.com/xtaci/smux"
 
 	"github.com/fortunnels/client/internal/config"
+	sec "github.com/fortunnels/client/internal/security"
 	"github.com/fortunnels/client/shared/wsconn"
 )
 
@@ -63,19 +64,34 @@ type wsFlowPeer struct {
 type wsFlowFixture struct {
 	prefaces chan map[string]string
 	peers    chan wsFlowPeer
+	lines    chan string
+	closed   chan error
+}
+
+type wsPSKOptions struct {
+	token                              bool
+	ack                                string
+	silent, closeBeforeAck, watchClose bool
 }
 
 // startWSFlowFixture serves one reverse UDP data-plane session per dial and
 // hands the test its preface and stream. advertise controls the feature header.
-func startWSFlowFixture(t *testing.T, advertise bool) (*httptest.Server, *wsFlowFixture) {
+func startWSFlowFixture(t *testing.T, advertise bool, psk ...wsPSKOptions) (*httptest.Server, *wsFlowFixture) {
 	t.Helper()
-	fx := &wsFlowFixture{prefaces: make(chan map[string]string, 4), peers: make(chan wsFlowPeer, 4)}
+	fx := &wsFlowFixture{prefaces: make(chan map[string]string, 4), peers: make(chan wsFlowPeer, 4), lines: make(chan string, 4), closed: make(chan error, 4)}
+	var options wsPSKOptions
+	if len(psk) > 0 {
+		options = psk[0]
+	}
 	stop := make(chan struct{})
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		header := http.Header{}
 		if advertise {
 			header.Set("X-Fortunnels-Dataplane-Features", "udp-flow-v1")
+		}
+		if options.token {
+			header.Add(headerDataPlaneFeatures, sec.StreamFeatureV2)
 		}
 		conn, err := upgrader.Upgrade(w, r, header)
 		if err != nil {
@@ -102,6 +118,26 @@ func startWSFlowFixture(t *testing.T, advertise bool) (*httptest.Server, *wsFlow
 			return
 		}
 		fx.prefaces <- preface
+		fx.lines <- string(bytes.TrimSpace(line))
+		if preface[sec.StreamFieldVersion] == sec.StreamVersionV2 {
+			if options.closeBeforeAck {
+				return
+			}
+			if !options.silent {
+				ack := options.ack
+				if ack == "" {
+					ack = testV2Ack()
+				}
+				if _, err := io.WriteString(stream, ack+"\n"); err != nil {
+					return
+				}
+			}
+		}
+		if options.watchClose {
+			_, err := stream.Read(make([]byte, 1))
+			fx.closed <- err
+			return
+		}
 		fx.peers <- wsFlowPeer{r: reader, w: stream}
 		<-stop
 	}))
@@ -111,6 +147,122 @@ func startWSFlowFixture(t *testing.T, advertise bool) (*httptest.Server, *wsFlow
 		server.Close()
 	})
 	return server, fx
+}
+
+func setupTestReverseUDP(t *testing.T, options wsPSKOptions, enc config.EncryptionSettings) (io.ReadWriteCloser, *wsFlowFixture, error) {
+	t.Helper()
+	server, fx := startWSFlowFixture(t, true, options)
+	sess, features, cleanup, err := createDataPlaneSessionWithFeatures(dataPlaneEndpoint{serverURL: server.URL, tunnelID: "t-flow"}, testUDPRuntime())
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	w, err := setupReverseUDPStream(sess, reverseUDPPreface{dst: "127.0.0.1:9", tunnelID: "t-flow", flowFraming: features.udpFlowV1, wait: 40 * time.Millisecond}, enc, features)
+	if err == nil {
+		t.Cleanup(func() { _ = w.Close() })
+	}
+	return w, fx, err
+}
+
+func captureUDPWrap(t *testing.T) **sec.ClientStreamNegotiation {
+	t.Helper()
+	old := wrapClientStream
+	t.Cleanup(func() { wrapClientStream = old })
+	var n *sec.ClientStreamNegotiation
+	wrapClientStream = func(s io.ReadWriteCloser, _ string, _ config.EncryptionSettings, got *sec.ClientStreamNegotiation) (io.ReadWriteCloser, error) {
+		n = got
+		return s, nil
+	}
+	return &n
+}
+
+func TestReverseUDPWS_OffersV2WhenServerAdvertises(t *testing.T) {
+	n := captureUDPWrap(t)
+	_, fx, err := setupTestReverseUDP(t, wsPSKOptions{token: true}, config.EncryptionSettings{Enabled: true})
+	require.NoError(t, err)
+	require.NotNil(t, *n)
+	require.True(t, (*n).V2)
+	pre := <-fx.prefaces
+	require.Equal(t, sec.StreamVersionV2, pre[sec.StreamFieldVersion])
+	require.Equal(t, sec.EncodeStreamSalt((*n).ClientSalt), pre[sec.StreamFieldSalt])
+	require.Equal(t, []byte(<-fx.lines), (*n).Transcript)
+	ack := testStreamNegotiation(t, testV2Preface("127.0.0.1:9"), testV2Ack())
+	require.Equal(t, ack.ClientSalt, (*n).ServerSalt)
+}
+
+func TestReverseUDPWS_ServerWithoutTokenKeepsGuardedLegacy(t *testing.T) {
+	n := captureUDPWrap(t)
+	_, fx, err := setupTestReverseUDP(t, wsPSKOptions{}, config.EncryptionSettings{Enabled: true})
+	require.NoError(t, err)
+	require.NotNil(t, *n)
+	require.False(t, (*n).V2)
+	pre := <-fx.prefaces
+	require.NotContains(t, pre, sec.StreamFieldVersion)
+	require.NotContains(t, pre, sec.StreamFieldSalt)
+}
+
+func TestReverseUDPWS_BadV2AckFailsSetup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		options wsPSKOptions
+	}{
+		{name: "missing", options: wsPSKOptions{closeBeforeAck: true}},
+		{name: "refusing", options: wsPSKOptions{ack: `{"ok":false,"psk":"v2","psk_salt":"101112131415161718191a1b1c1d1e1f"}`}},
+		{name: "no v2", options: wsPSKOptions{ack: `{"ok":true}`}},
+		{name: "bad salt", options: wsPSKOptions{ack: `{"ok":true,"psk":"v2","psk_salt":"bad"}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.options.token = true
+			w, _, err := setupTestReverseUDP(t, tc.options, config.EncryptionSettings{Enabled: true, PSK: "key"})
+			require.Error(t, err)
+			require.Nil(t, w)
+		})
+	}
+}
+
+func TestReverseUDPWS_V2AckTimeout(t *testing.T) {
+	w, fx, err := setupTestReverseUDP(t, wsPSKOptions{token: true, silent: true, watchClose: true}, config.EncryptionSettings{Enabled: true, PSK: "key"})
+	require.Error(t, err)
+	require.Nil(t, w)
+	require.True(t, isTimeoutError(err))
+	select {
+	case closeErr := <-fx.closed:
+		require.ErrorIs(t, closeErr, io.EOF)
+	case <-time.After(time.Second):
+		t.Fatal("timed out stream was not closed")
+	}
+}
+
+func TestReverseUDPWS_CancelWhileWaitingForV2Ack(t *testing.T) {
+	server, fx := startWSFlowFixture(t, true, wsPSKOptions{token: true, silent: true, watchClose: true})
+	listenAddr := freeLocalUDPAddr(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	enc := config.EncryptionSettings{Enabled: true, RequireV2: true, PSK: "key"}
+	go func() {
+		done <- StartDataPlaneUDPContext(ctx, server.URL, "t-flow", "127.0.0.1:9", listenAddr, testUDPRuntime(), enc, "tok")
+	}()
+	select {
+	case pre := <-fx.prefaces:
+		require.Equal(t, sec.StreamVersionV2, pre[sec.StreamFieldVersion])
+	case <-time.After(2 * time.Second):
+		t.Fatal("client did not send v2 offer")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancellation did not interrupt the v2 acknowledgement wait")
+	}
+	select {
+	case err := <-fx.closed:
+		require.Error(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancellation did not close the session stream")
+	}
+	listener, err := net.ListenPacket(udpTransport, listenAddr)
+	require.NoError(t, err)
+	require.NoError(t, listener.Close())
 }
 
 func testUDPRuntime() config.RuntimeSettings {

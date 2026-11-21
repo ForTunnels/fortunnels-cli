@@ -310,6 +310,17 @@ func TestParse_BooleanFlagDoesNotConsumePositional(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, cfg.Encrypt)
 	assert.Equal(t, "127.0.0.1:9000", cfg.TargetAddr)
+	cfg, err = testParseWithArgs(t, []string{"client", "--encrypt-require-v2", "127.0.0.1:9000"})
+	require.NoError(t, err)
+	require.True(t, cfg.EncryptRequireV2)
+	require.Equal(t, "127.0.0.1:9000", cfg.TargetAddr)
+}
+
+func TestParse_EncryptRequireV2Flag(t *testing.T) {
+	cfg, err := testParseWithArgs(t, []string{"client", "--encrypt", "--encrypt-require-v2", "--psk", "0123456789abcdef0123456789abcdef"})
+	require.NoError(t, err)
+	require.True(t, cfg.EncryptRequireV2)
+	require.True(t, cfg.EncryptionSettings().RequireV2)
 }
 
 func TestParse_BackoffFlagsReachReconnectBackoff(t *testing.T) {
@@ -362,8 +373,8 @@ func TestApplySecretSourcesFilePrecedence(t *testing.T) {
 
 func TestApplySecretSourcesStdinConflict(t *testing.T) {
 	cfg := &Config{
-		TokenFromStdin: true,
-		PSKFromStdin:   true,
+		TokenFromStdin:  true,
+		EncryptionFlags: EncryptionFlags{PSKFromStdin: true},
 	}
 	if err := applySecretSources(cfg); err == nil {
 		t.Fatalf("applySecretSources() expected error for multiple stdin flags")

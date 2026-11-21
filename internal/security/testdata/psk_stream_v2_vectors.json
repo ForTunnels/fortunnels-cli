@@ -1,0 +1,41 @@
+{
+  "psk_input": "vector-secret-0123456789abcdef0123456789",
+  "tunnel_id": "4c2f6c1e-7f0a-4a52-9f3e-2b8f0c6d1a11",
+  "transcript": "{\"dst\":\"127.0.0.1:8000\",\"proto\":\"tcp\",\"psk\":\"v2\",\"psk_salt\":\"f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff\"}",
+  "ack_line": "{\"ok\":true,\"psk\":\"v2\",\"psk_salt\":\"000102030405060708090a0b0c0d0e0f\"}",
+  "client_salt_hex": "000102030405060708090a0b0c0d0e0f",
+  "server_salt_hex": "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+  "legacy_guard_marker_hex": "465450534b32",
+  "client_to_server": {
+    "hkdf_info_hex": "666f7274756e6e656c732070736b2d73747265616d2076320063327300002434633266366331652d376630612d346135322d396633652d326238663063366431613131005f7b22647374223a223132372e302e302e313a38303030222c2270726f746f223a22746370222c2270736b223a227632222c2270736b5f73616c74223a226630663166326633663466356636663766386639666166626663666466656666227d",
+    "derived_hex": "777605aae9c2cddfcfb730ce9b6d5fd53f1c9323542e86ab9ffdf4154f8c7527",
+    "frames": [
+      {
+        "counter": 0,
+        "plaintext": "hello from client",
+        "frame_hex": "00000021d8dbaf48b2bcb4ad710ecaff0897f44b96e93a0668d2fe7da247ac39af66409c05"
+      },
+      {
+        "counter": 1,
+        "plaintext": "second client frame",
+        "frame_hex": "00000023a219cedb10a04bba990b82d68a5f2aab8ea73a06c10e67f2275f10f4a6c8f7c09cd1bb"
+      }
+    ]
+  },
+  "server_to_client": {
+    "hkdf_info_hex": "666f7274756e6e656c732070736b2d73747265616d2076320073326300002434633266366331652d376630612d346135322d396633652d326238663063366431613131005f7b22647374223a223132372e302e302e313a38303030222c2270726f746f223a22746370222c2270736b223a227632222c2270736b5f73616c74223a226630663166326633663466356636663766386639666166626663666466656666227d",
+    "derived_hex": "d3eab527c56c0c653212210bcdb5481659b58f64e89e5c438a6cdb9a44432bdc",
+    "frames": [
+      {
+        "counter": 0,
+        "plaintext": "hello from server",
+        "frame_hex": "000000210efc45a5c7636c77ac2c74d6c9612f25382f5ffefc52ff8ba7bb87d0c8bd10c59f"
+      },
+      {
+        "counter": 1,
+        "plaintext": "",
+        "frame_hex": "00000010c2768b5c9b50b41239cc62e6e9185f72"
+      }
+    ]
+  }
+}

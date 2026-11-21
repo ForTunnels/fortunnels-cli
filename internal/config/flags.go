@@ -41,6 +41,7 @@ type Config struct {
 	Token     string
 	ServerURL string
 	TunnelSelection
+	EncryptionFlags
 	DataPlane             string
 	UserID                string
 	BackoffInitial        time.Duration
@@ -59,12 +60,10 @@ type Config struct {
 	DPAuthSecret          string
 	TokenFile             string
 	PasswordFile          string
-	PSKFile               string
 	DPAuthTokenFile       string
 	DPAuthSecretFile      string
 	TokenFromStdin        bool
 	PasswordFromStdin     bool
-	PSKFromStdin          bool
 	DPAuthTokenFromStdin  bool
 	DPAuthSecretFromStdin bool
 	QUICPort              int
@@ -75,9 +74,16 @@ type Config struct {
 	TokenFlagProvided        bool
 	TokenFromConfigFile      bool
 	PasswordFlagProvided     bool
-	PSKFlagProvided          bool
 	DPAuthTokenFlagProvided  bool
 	DPAuthSecretFlagProvided bool
+}
+
+// EncryptionFlags groups PSK input sources and the strict stream-version switch.
+type EncryptionFlags struct {
+	PSKFile          string
+	PSKFromStdin     bool
+	PSKFlagProvided  bool
+	EncryptRequireV2 bool
 }
 
 // RuntimeSettings bundles frequently used timing knobs.
@@ -110,8 +116,9 @@ func (r RuntimeSettings) DTLSPortString() string {
 
 // EncryptionSettings describes stream encryption preferences.
 type EncryptionSettings struct {
-	Enabled bool
-	PSK     string
+	Enabled   bool
+	RequireV2 bool
+	PSK       string
 }
 
 // ReconnectBackoff bounds the delay between data-plane reconnect attempts
@@ -142,7 +149,7 @@ func (c *Config) RuntimeSettings() RuntimeSettings {
 
 // EncryptionSettings extracts encryption configuration.
 func (c *Config) EncryptionSettings() EncryptionSettings {
-	return EncryptionSettings{Enabled: c.Encrypt, PSK: c.PSK}
+	return EncryptionSettings{Enabled: c.Encrypt, RequireV2: c.EncryptRequireV2, PSK: c.PSK}
 }
 
 // Parse parses command-line flags and positional arguments into Config.
@@ -175,10 +182,7 @@ func Parse() (*Config, error) {
 	fs.StringVar(&durations.SmuxTimeout, "smux-keepalive-timeout", cfg.SmuxTimeout.String(), "smux keepalive timeout")
 	fs.StringVar(&durations.WatchInterval, "watch-interval", "10s", "HTTP poll interval after WS subscription (fallback monitoring)")
 	fs.BoolVar(&cfg.WatchWS, "watch", cfg.WatchWS, "Watch tunnel updates over WebSocket (runs until closed)")
-	fs.BoolVar(&cfg.Encrypt, "encrypt", cfg.Encrypt, "Enable client-side stream encryption (PSK)")
-	fs.StringVar(&cfg.PSK, "psk", cfg.PSK, "Pre-shared key for encryption")
-	fs.StringVar(&cfg.PSKFile, "psk-file", cfg.PSKFile, "Read PSK from file")
-	fs.BoolVar(&cfg.PSKFromStdin, "psk-stdin", cfg.PSKFromStdin, "Read PSK from stdin")
+	registerEncryptionFlags(fs, cfg)
 	fs.StringVar(&cfg.DPAuthToken, "dp-auth-token", cfg.DPAuthToken, "Precomputed data-plane auth token (hex)")
 	fs.StringVar(&cfg.DPAuthSecret, "dp-auth-secret", cfg.DPAuthSecret, "Secret for computing data-plane auth token (HMAC-SHA256 over tunnel_id)")
 	fs.StringVar(&cfg.DPAuthTokenFile, "dp-auth-token-file", cfg.DPAuthTokenFile, "Read data-plane auth token from file")
@@ -239,6 +243,14 @@ func Parse() (*Config, error) {
 	cfg.DataPlane = strings.ToLower(strings.TrimSpace(cfg.DataPlane))
 
 	return cfg, nil
+}
+
+func registerEncryptionFlags(fs *flag.FlagSet, cfg *Config) {
+	fs.BoolVar(&cfg.Encrypt, "encrypt", cfg.Encrypt, "Enable client-side stream encryption (PSK)")
+	fs.BoolVar(&cfg.EncryptRequireV2, "encrypt-require-v2", cfg.EncryptRequireV2, "Require per-stream v2 encryption (needs --encrypt)")
+	fs.StringVar(&cfg.PSK, "psk", cfg.PSK, "Pre-shared key for encryption")
+	fs.StringVar(&cfg.PSKFile, "psk-file", cfg.PSKFile, "Read PSK from file")
+	fs.BoolVar(&cfg.PSKFromStdin, "psk-stdin", cfg.PSKFromStdin, "Read PSK from stdin")
 }
 
 // defaultConfig returns Config populated with CLI defaults.
@@ -353,6 +365,7 @@ var booleanCLIArgs = map[string]struct{}{
 	"token-stdin":          {},
 	"watch":                {},
 	"encrypt":              {},
+	"encrypt-require-v2":   {},
 	"psk-stdin":            {},
 	"dp-auth-token-stdin":  {},
 	"dp-auth-secret-stdin": {},

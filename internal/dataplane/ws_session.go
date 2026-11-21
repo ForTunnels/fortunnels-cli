@@ -29,16 +29,14 @@ func (m *Manager) dialSession(ctx context.Context, settings config.RuntimeSettin
 	if wsURL == "" {
 		return websocketDialResult{}, errInvalidWebsocketURL
 	}
-	return dialSessionWithHeaders(ctx, wsURL, settings, websocketSessionSetup{headers: headers, lifecycle: handler, endpoint: m.endpoint})
+	return dialSessionWithHeaders(ctx, wsURL, settings, websocketSessionSetup{headers: headers, lifecycle: handler})
 }
 
 // websocketSessionSetup is what one session dial sends and expects: the
-// request headers, the lifecycle handler, and the endpoint whose feature
-// requirements the upgrade response must meet.
+// request headers and the optional lifecycle handler.
 type websocketSessionSetup struct {
 	headers   http.Header
 	lifecycle LifecycleHandler
-	endpoint  dataPlaneEndpoint
 }
 
 func dialSessionWithHeaders(ctx context.Context, wsURL string, settings config.RuntimeSettings, setup websocketSessionSetup) (websocketDialResult, error) {
@@ -50,10 +48,6 @@ func dialSessionWithHeaders(ctx context.Context, wsURL string, settings config.R
 	result := websocketDialResult{response: resp}
 	if err != nil {
 		return result, err
-	}
-	if featureErr := setup.endpoint.requireFeatures(dataPlaneFeaturesFromResponse(resp)); featureErr != nil {
-		_ = conn.Close()
-		return result, featureErr
 	}
 	resources, err := initializeSession(conn, settings, setup.lifecycle)
 	stopCancellation()
