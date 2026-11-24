@@ -111,6 +111,7 @@ type Manager struct {
 type dataPlaneEndpoint struct {
 	serverURL, tunnelID, authToken string
 	streamV2                       bool
+	inboxGrant                     InboxGrant
 }
 
 // dialRequest is one data-plane WebSocket dial: its URL, request headers and
@@ -183,6 +184,11 @@ type dataPlaneSession interface {
 func (m *Manager) EnsureSessionContext(ctx context.Context) (dataPlaneSession, error) { //nolint:contextcheck // Background only replaces a nil ctx; a caller's ctx is always used
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if m.endpoint.inboxGrant != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, inboxAttachmentEpisode)
+		defer cancel()
 	}
 	backoff := m.bounds.init
 	for attempt := 1; ; attempt++ {
@@ -337,7 +343,7 @@ func (r *sessionResources) close() {
 	}
 }
 
-func initializeSession(conn *websocket.Conn, settings config.RuntimeSettings, lifecycle LifecycleHandler) (*sessionResources, error) {
+func initializeSession(conn *websocket.Conn, settings config.RuntimeSettings, lifecycle lifecycleSetup) (*sessionResources, error) {
 	sess, err := setupWSSmuxSession(conn, settings)
 	if err != nil {
 		conn.Close()
@@ -345,7 +351,7 @@ func initializeSession(conn *websocket.Conn, settings config.RuntimeSettings, li
 	}
 
 	resources := &sessionResources{conn: conn, sess: sess}
-	if lifecycle != nil {
+	if lifecycle.handler != nil || lifecycle.inboxID != "" {
 		control, controlErr := openLifecycleStream(sess, lifecycle)
 		if controlErr != nil {
 			resources.close()

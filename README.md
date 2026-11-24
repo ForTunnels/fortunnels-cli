@@ -61,6 +61,14 @@ fortunnels udp 27015 --url udp://<host>:<port>
 
 After you stop the CLI, restart it, or reboot, the same command serves the same address. If another client is still using the address, the CLI waits up to two minutes for it to be released (for example after a crash) and then stops with a hint. If a downgrade left the reservation above your plan limit, the CLI reports that it is frozen and tells you to release other addresses or change the plan. Release addresses you no longer need in the dashboard's reserved addresses section.
 
+## Webhook inbox attachments
+
+Sign in as the inbox owner, then run `fortunnels --tunnel-id <inbox-id>`.
+The client uses the inbox's saved loopback target. If the saved target is
+on another host, confirm it with `--local <host:port>`. To receive gateway
+deliveries on additional ports of that host, list them with
+`--allow-ports 3001,3002`. Stopping the client preserves the inbox and its URL.
+
 ## CLI reference
 
 | Task | Command |

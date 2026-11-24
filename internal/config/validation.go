@@ -23,7 +23,7 @@ const MaxPingInterval = 45 * time.Second
 
 // Validate ensures CLI configuration is consistent.
 func Validate(cfg *Config) error {
-	if err := validateProtocolFlag(cfg.Protocol); err != nil {
+	if err := validateSelectedTunnel(cfg); err != nil {
 		return err
 	}
 	if err := validateReservedURL(cfg); err != nil {
@@ -35,7 +35,7 @@ func Validate(cfg *Config) error {
 	if err := ValidateServerURL(cfg.ServerURL); err != nil {
 		return err
 	}
-	if err := validateTargetAddressIfNeeded(cfg); err != nil {
+	if err := validateSelectedTarget(cfg); err != nil {
 		return err
 	}
 	if err := enforceEncryptionRequirements(cfg); err != nil {

@@ -106,6 +106,9 @@ func parseConfig() (*config.Config, error) {
 	if err := config.Validate(cfg); err != nil {
 		return nil, &exitCodeError{code: 2, err: fmt.Errorf("❌ %w", err)}
 	}
+	if cfg.TunnelID != "" {
+		return cfg, nil
+	}
 	if err := ensureHTTPHasTarget(cfg); err != nil {
 		return nil, err
 	}
@@ -119,6 +122,9 @@ func parseConfig() (*config.Config, error) {
 }
 
 func runClientWorkflow(cfg *config.Config) error {
+	if cfg.TunnelID != "" {
+		return runInboxAttachment(cfg)
+	}
 	fmt.Printf("Creating tunnel for %s://%s\n", cfg.Protocol, cfg.TargetAddr)
 	fmt.Printf("Connecting to server: %s\n", cfg.ServerURL)
 

@@ -208,7 +208,7 @@ func Parse() (*Config, error) {
 	if err := validatePositionalArgs(remaining); err != nil {
 		return nil, err
 	}
-	if err := cfg.TunnelSelection.applyCreationPositionals(remaining, localProvided, protocolProvided); err != nil {
+	if err := cfg.selectTunnel(fs, remaining, localProvided, protocolProvided); err != nil {
 		return nil, err
 	}
 	allowedPorts, err := ParseAllowedPorts(cfg.AllowPorts)
