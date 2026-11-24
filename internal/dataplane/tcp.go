@@ -250,7 +250,6 @@ func (l incomingStreamLoop) run(ctx context.Context) error {
 // HTTP, TCP and UDP modes from the configured --backoff-initial/--backoff-max.
 func newIncomingDataPlaneManager(tunnel *IncomingTunnel, runtime config.RuntimeSettings) *Manager {
 	mgr := NewManager(tunnel.ServerURL, tunnel.TunnelID, tunnel.AuthToken, tunnel.Backoff.Initial, tunnel.Backoff.Max, runtime)
-	mgr.endpoint.streamV2 = tunnel.Encryption.Enabled
 	return mgr
 }
 
@@ -280,6 +279,11 @@ func serveIncomingStream(stream io.ReadWriteCloser, policy *incomingPolicy) erro
 		writeSetupError(stream, errDestinationNotAllowed)
 		return err
 	}
+	negotiation, err := incomingStreamNegotiation(&pre, policy.enc)
+	if err != nil {
+		writeSetupError(stream, err)
+		return err
+	}
 	bc, err := dialBackend("tcp", dst)
 	if err != nil {
 		if policy.reporter != nil {
@@ -293,20 +297,20 @@ func serveIncomingStream(stream io.ReadWriteCloser, policy *incomingPolicy) erro
 	if policy.reporter != nil {
 		policy.reporter(dst, nil)
 	}
-	ack, err := newSetupAck(policy.enc)
+	ack, err := newSetupAck(negotiation)
 	if err != nil {
 		return err
 	}
 	if _, err := io.WriteString(stream, ack+"\n"); err != nil {
 		return err
 	}
-	return bridgeIncoming(setupStream{raw: stream, rd: rd, lines: []string{pre.line, ack}}, bc, policy)
+	return bridgeIncoming(newSetupStream(stream, rd, negotiation), bc, policy)
 }
 
 // bridgeIncoming relays the payload after the setup ack. With --encrypt the
-// payload is encrypted like the server's side of the stream; the preface and
-// the ack stay plaintext and are bound into every frame.
-func bridgeIncoming(in setupStream, backend net.Conn, policy *incomingPolicy) error {
+// payload uses the negotiated framing. The opener's preface and both salts
+// bind the v2 keys while the setup exchange stays plaintext.
+func bridgeIncoming(in *setupStream, backend net.Conn, policy *incomingPolicy) error {
 	if policy.enc.Enabled {
 		secured, err := policy.secureStream(in)
 		if err != nil {

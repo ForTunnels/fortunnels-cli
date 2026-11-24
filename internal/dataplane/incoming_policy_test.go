@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/fortunnels/client/internal/config"
-	"github.com/fortunnels/client/shared/streamcrypto"
+	sec "github.com/fortunnels/client/internal/security"
 )
 
 func TestDestinationAllowed(t *testing.T) {
@@ -157,7 +157,7 @@ func TestServeIncomingStream_EncryptsPayloadAfterSetupAck(t *testing.T) {
 
 	// The preface and the setup ack stay plaintext; the payload is encrypted
 	// and bound to both lines.
-	preface := `{"dst":"` + addr + `","proto":"tcp","sid":"5e"}`
+	preface := testV2Preface(addr)
 	_, err := serverSide.Write([]byte(preface + "\n"))
 	require.NoError(t, err)
 	rd := bufio.NewReader(serverSide)
@@ -166,7 +166,7 @@ func TestServeIncomingStream_EncryptsPayloadAfterSetupAck(t *testing.T) {
 	var ackFields map[string]any
 	require.NoError(t, json.Unmarshal([]byte(ack), &ackFields))
 	require.Equal(t, true, ackFields["ok"])
-	require.Len(t, ackFields[streamcrypto.ClientNonceField], 32, "an encrypted stream's ack carries a client nonce")
+	require.Len(t, ackFields[sec.StreamFieldSalt], 32, "an encrypted stream's ack carries a client nonce")
 	peer := newV2ServerPeer(t, splitConn{Reader: rd, Writer: serverSide}, psk, "t-1", preface, strings.TrimSpace(ack))
 	_, err = peer.Write([]byte("ping"))
 	require.NoError(t, err)
@@ -232,4 +232,112 @@ func TestServeIncomingUDPStream_RejectsDestinationOutsideTarget(t *testing.T) {
 	err := serveIncomingUDPStream(stream, &incomingPolicy{target: "127.0.0.1:9"})
 
 	require.ErrorIs(t, err, errDestinationNotAllowed)
+}
+
+var errNegotiationCaptured = errors.New("negotiation captured")
+
+func exerciseIncomingNegotiation(t *testing.T, line string, enc config.EncryptionSettings) (*sec.ClientStreamNegotiation, string) {
+	t.Helper()
+	oldDial, oldWrap := dialBackend, wrapClientStream
+	t.Cleanup(func() { dialBackend = oldDial; wrapClientStream = oldWrap })
+	backend, peer := net.Pipe()
+	require.NoError(t, peer.Close())
+	var n *sec.ClientStreamNegotiation
+	var dials int
+	dialBackend = func(string, string) (net.Conn, error) { dials++; return backend, nil }
+	wrapClientStream = func(_ io.ReadWriteCloser, _ string, _ config.EncryptionSettings, got *sec.ClientStreamNegotiation) (io.ReadWriteCloser, error) {
+		n = got
+		return nil, errNegotiationCaptured
+	}
+	stream := &mockTCPReadWriteCloser{readData: []byte("  " + line + " \n")}
+	err := serveIncomingStream(stream, &incomingPolicy{target: "127.0.0.1:8000", enc: enc})
+	if enc.Enabled {
+		require.ErrorIs(t, err, errNegotiationCaptured)
+	} else {
+		require.NoError(t, err)
+	}
+	require.Equal(t, 1, dials)
+	return n, string(stream.writeData)
+}
+
+func TestServeIncomingStream_AcceptsV2Offer(t *testing.T) {
+	line := testV2Preface("127.0.0.1:8000")
+	n, ack := exerciseIncomingNegotiation(t, line, config.EncryptionSettings{Enabled: true})
+	require.True(t, n.V2)
+	require.Equal(t, []byte(line), n.Transcript)
+	require.Equal(t, "000102030405060708090a0b0c0d0e0f", sec.EncodeStreamSalt(n.ServerSalt))
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal([]byte(ack), &fields))
+	require.Equal(t, sec.StreamVersionV2, fields[sec.StreamFieldVersion])
+	require.Equal(t, sec.EncodeStreamSalt(n.ClientSalt), fields[sec.StreamFieldSalt])
+}
+
+func TestServeIncomingStream_NoOfferSelectsGuardedLegacy(t *testing.T) {
+	n, ack := exerciseIncomingNegotiation(t, `{"dst":"127.0.0.1:8000","proto":"tcp","psk":true,"psk_salt":42}`, config.EncryptionSettings{Enabled: true})
+	require.NotNil(t, n)
+	require.False(t, n.V2)
+	require.Equal(t, setupAck+"\n", ack)
+}
+
+func TestServeIncomingStream_OfferIgnoredWithoutEncrypt(t *testing.T) {
+	line := `{"dst":"127.0.0.1:8000","proto":"tcp","psk":"v2","psk_salt":42}`
+	n, ack := exerciseIncomingNegotiation(t, line, config.EncryptionSettings{})
+	require.Nil(t, n)
+	require.Equal(t, setupAck+"\n", ack)
+}
+
+func assertIncomingSetupRefused(t *testing.T, line string, enc config.EncryptionSettings) error {
+	t.Helper()
+	old := dialBackend
+	t.Cleanup(func() { dialBackend = old })
+	dialBackend = func(string, string) (net.Conn, error) {
+		t.Fatal("backend dialed before negotiation rejection")
+		return nil, errNegotiationCaptured
+	}
+	stream := &mockTCPReadWriteCloser{readData: []byte(line + "\n")}
+	err := serveIncomingStream(stream, &incomingPolicy{target: "127.0.0.1:8000", enc: enc})
+	require.Error(t, err)
+	require.True(t, stream.closed)
+	require.Contains(t, string(stream.writeData), `"ok":false`)
+	return err
+}
+
+func TestServeIncomingStream_MalformedOfferSaltIsRefused(t *testing.T) {
+	for _, line := range []string{
+		`{"dst":"127.0.0.1:8000","proto":"tcp","psk":"v2"}`,
+		`{"dst":"127.0.0.1:8000","proto":"tcp","psk":"v2","psk_salt":42}`,
+		`{"dst":"127.0.0.1:8000","proto":"tcp","psk":"v2","psk_salt":"bad"}`,
+	} {
+		err := assertIncomingSetupRefused(t, line, config.EncryptionSettings{Enabled: true})
+		require.ErrorContains(t, err, "malformed stream salt")
+	}
+}
+
+func TestServeIncomingStream_RequireV2RefusesLegacyServer(t *testing.T) {
+	line := `{"dst":"127.0.0.1:8000","proto":"tcp","psk_salt":42}`
+	err := assertIncomingSetupRefused(t, line, config.EncryptionSettings{Enabled: true, RequireV2: true})
+	require.ErrorIs(t, err, errStreamV2Required)
+}
+
+func TestReadStreamPreface_RejectsNonStringRoutingFields(t *testing.T) {
+	for _, line := range []string{`{"dst":42,"proto":"tcp"}`, `{"dst":"127.0.0.1:8000","proto":42}`} {
+		_, err := readStreamPreface(bufio.NewReader(strings.NewReader(line + "\n")))
+		var typeErr *json.UnmarshalTypeError
+		require.ErrorAs(t, err, &typeErr)
+	}
+}
+
+func TestServeIncomingUDPStream_PassesNoNegotiation(t *testing.T) {
+	old := wrapClientStream
+	t.Cleanup(func() { wrapClientStream = old })
+	called := false
+	wrapClientStream = func(_ io.ReadWriteCloser, _ string, _ config.EncryptionSettings, n *sec.ClientStreamNegotiation) (io.ReadWriteCloser, error) {
+		called = true
+		require.Nil(t, n)
+		return nil, errNegotiationCaptured
+	}
+	stream := &mockTCPReadWriteCloser{readData: []byte("{\"dst\":\"127.0.0.1:8000\",\"proto\":\"udp\"}\n")}
+	err := serveIncomingUDPStream(stream, &incomingPolicy{target: "127.0.0.1:8000"})
+	require.ErrorIs(t, err, errNegotiationCaptured)
+	require.True(t, called)
 }
