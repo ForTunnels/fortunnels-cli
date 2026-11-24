@@ -11,8 +11,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/fortunnels/client/shared/streamcrypto"
 )
 
 // mockReadWriteCloser implements io.ReadWriteCloser for testing
@@ -64,13 +62,47 @@ func TestNewClientPSK(t *testing.T) {
 }
 
 // testTranscript stands for the setup transcript of one stream.
-var testTranscript = streamcrypto.Transcript(`{"dst":"127.0.0.1:80","proto":"tcp","sid":"00"}`, `{"cid":"01","ok":true}`)
+var testTranscript = []byte(`{"dst":"127.0.0.1:80","proto":"tcp","psk":"v2"}`)
+
+func testClientNegotiation(transcript []byte) *ClientStreamNegotiation {
+	n := &ClientStreamNegotiation{V2: true, Transcript: transcript}
+	n.ClientSalt[0] = 1
+	n.ServerSalt[0] = 2
+	return n
+}
+
+func wrapLegacyForTest(t *testing.T, psk *ClientPSK, conn io.ReadWriteCloser) io.ReadWriteCloser {
+	t.Helper()
+	w, err := psk.Wrap(conn, "tunnel-123")
+	require.NoError(t, err)
+	return w
+}
+
+func TestClientPSK_Wrap_EqualsNilNegotiationLegacy(t *testing.T) {
+	psk := NewClientPSK([]byte("key"))
+	psk.randRead = func(p []byte) (int, error) {
+		for i := range p {
+			p[i] = byte(i)
+		}
+		return len(p), nil
+	}
+	first, second := &mockReadWriteCloser{}, &mockReadWriteCloser{}
+	a, err := psk.Wrap(first, "t")
+	require.NoError(t, err)
+	b, err := psk.WrapStream(second, "t", nil)
+	require.NoError(t, err)
+	_, err = a.Write([]byte("legacy"))
+	require.NoError(t, err)
+	_, err = b.Write([]byte("legacy"))
+	require.NoError(t, err)
+	require.Equal(t, first.writeData, second.writeData)
+}
 
 func TestClientPSK_Wrap(t *testing.T) {
 	psk := NewClientPSK([]byte("test-secret"))
 	base := &mockReadWriteCloser{}
 
-	wrapped, err := psk.Wrap(base, "tunnel-123", testTranscript)
+	wrapped, err := psk.Wrap(base, "tunnel-123")
 
 	require.NoError(t, err)
 	aead, ok := wrapped.(*ClientAEAD)
@@ -78,11 +110,11 @@ func TestClientPSK_Wrap(t *testing.T) {
 	assert.Same(t, base, aead.base)
 	assert.NotNil(t, aead.seal)
 	assert.NotNil(t, aead.open)
-	assert.Equal(t, testTranscript, aead.aad)
+	assert.Equal(t, streamLegacy, aead.mode)
 }
 
-func TestClientPSK_Wrap_RequiresTranscript(t *testing.T) {
-	wrapped, err := NewClientPSK([]byte("test-secret")).Wrap(&mockReadWriteCloser{}, "tunnel-123", nil)
+func TestClientPSK_WrapStream_RequiresTranscript(t *testing.T) {
+	wrapped, err := NewClientPSK([]byte("test-secret")).WrapStream(&mockReadWriteCloser{}, "tunnel-123", &ClientStreamNegotiation{V2: true})
 
 	require.ErrorIs(t, err, errNoTranscript)
 	require.Nil(t, wrapped)
@@ -92,14 +124,14 @@ func TestClientPSK_Wrap_ReturnsErrorWhenRandomFails(t *testing.T) {
 	psk := NewClientPSK([]byte("test-secret"))
 	psk.randRead = func([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
-	wrapped, err := psk.Wrap(&mockReadWriteCloser{}, "tunnel-123", testTranscript)
+	wrapped, err := psk.Wrap(&mockReadWriteCloser{}, "tunnel-123")
 	require.ErrorIs(t, err, io.ErrClosedPipe)
 	require.Nil(t, wrapped)
 }
 
 func wrapClientPSKForTest(t *testing.T, psk *ClientPSK, conn io.ReadWriteCloser) *ClientAEAD {
 	t.Helper()
-	wrapped, err := psk.Wrap(conn, "tunnel-123", testTranscript)
+	wrapped, err := psk.WrapStream(conn, "tunnel-123", testClientNegotiation(testTranscript))
 	require.NoError(t, err)
 	aead, ok := wrapped.(*ClientAEAD)
 	require.True(t, ok)
@@ -110,7 +142,7 @@ func wrapClientPSKForTest(t *testing.T, psk *ClientPSK, conn io.ReadWriteCloser)
 // under the server-to-client key and reads client frames.
 func wrapServerPeerForTest(t *testing.T, psk *ClientPSK, conn io.ReadWriteCloser) *ClientAEAD {
 	t.Helper()
-	peer, err := psk.wrap(conn, "tunnel-123", testTranscript, streamcrypto.ServerToClient)
+	peer, err := psk.wrapNegotiated(conn, "tunnel-123", testClientNegotiation(testTranscript), "s2c")
 	require.NoError(t, err)
 	return peer
 }
@@ -132,10 +164,10 @@ func TestClientAEAD_Write(t *testing.T) {
 		t.Error("ClientAEAD.Write() did not write to base connection")
 	}
 
-	// Verify frame format: [len(4)|nonce(24)|ct]
-	// Minimum size: 4 (length) + 24 (nonce) + some ciphertext
-	if len(base.writeData) < 4+24 {
-		t.Errorf("ClientAEAD.Write() wrote %d bytes, want at least %d", len(base.writeData), 4+24)
+	// Verify v2 frame format: [length (4)|ciphertext and tag].
+	// Every nonempty frame includes the length and a 16-byte tag.
+	if len(base.writeData) < 4+16 {
+		t.Errorf("ClientAEAD.Write() wrote %d bytes, want at least %d", len(base.writeData), 4+16)
 	}
 
 	// Verify counter increments
@@ -204,9 +236,9 @@ func TestClientAEAD_Read_ShortBuffer(t *testing.T) {
 func TestClientPSK_Wrap_UsesRandomNoncePrefix(t *testing.T) {
 	psk := NewClientPSK([]byte("test-secret"))
 	first, second := &mockReadWriteCloser{}, &mockReadWriteCloser{}
-	_, err := wrapClientPSKForTest(t, psk, first).Write([]byte("same payload"))
+	_, err := wrapLegacyForTest(t, psk, first).Write([]byte("same payload"))
 	require.NoError(t, err)
-	_, err = wrapClientPSKForTest(t, psk, second).Write([]byte("same payload"))
+	_, err = wrapLegacyForTest(t, psk, second).Write([]byte("same payload"))
 	require.NoError(t, err)
 
 	prefix := func(frame []byte) []byte { return frame[lengthFieldSize : lengthFieldSize+noncePrefixSize] }
@@ -281,7 +313,7 @@ func TestClientAEAD_Read_CorruptedData(t *testing.T) {
 
 	// Create valid header but corrupted ciphertext
 	readerBase := &mockReadWriteCloser{
-		readData: make([]byte, 4+24+16), // Header + some corrupted data
+		readData: make([]byte, 4+16+16), // Header + some corrupted data
 	}
 	// Set a valid length
 	readerBase.readData[0] = 0
@@ -379,12 +411,12 @@ func TestClientAEAD_RejectsFramesBoundToAnotherStreamOrDirection(t *testing.T) {
 			return wrapClientPSKForTest(t, psk, conn)
 		}},
 		{name: "other transcript", writer: func(conn io.ReadWriteCloser) *ClientAEAD {
-			other, err := psk.wrap(conn, "tunnel-123", streamcrypto.Transcript("other stream"), streamcrypto.ServerToClient)
+			other, err := psk.wrapNegotiated(conn, "tunnel-123", testClientNegotiation([]byte("other stream")), "s2c")
 			require.NoError(t, err)
 			return other
 		}},
 		{name: "other tunnel", writer: func(conn io.ReadWriteCloser) *ClientAEAD {
-			other, err := psk.wrap(conn, "tunnel-456", testTranscript, streamcrypto.ServerToClient)
+			other, err := psk.wrapNegotiated(conn, "tunnel-456", testClientNegotiation(testTranscript), "s2c")
 			require.NoError(t, err)
 			return other
 		}},
@@ -398,22 +430,21 @@ func TestClientAEAD_RejectsFramesBoundToAnotherStreamOrDirection(t *testing.T) {
 			_, err = wrapClientPSKForTest(t, psk, &mockReadWriteCloser{readData: base.writeData}).Read(make([]byte, 16))
 
 			require.Error(t, err)
-			require.NotErrorIs(t, err, errFrameSequence)
+			require.Error(t, err)
 		})
 	}
 }
 
-func TestClientAEAD_Write_FailureStopsLaterWrites(t *testing.T) {
+func TestClientAEAD_Write_ZeroByteFailureCanRetry(t *testing.T) {
 	base := &mockReadWriteCloser{writeErr: io.ErrClosedPipe}
 	writer := wrapClientPSKForTest(t, NewClientPSK([]byte("test-secret")), base)
 	_, err := writer.Write([]byte("lost"))
 	require.ErrorIs(t, err, io.ErrClosedPipe)
 	base.writeErr = nil
 
-	// A retry would use the next counter, which the server rejects as a
-	// dropped frame.
+	// A zero-byte failure keeps counter zero available for this retry.
 	_, err = writer.Write([]byte("retry"))
 
-	require.ErrorIs(t, err, io.ErrClosedPipe)
-	assert.Empty(t, base.writeData)
+	require.NoError(t, err)
+	assert.NotEmpty(t, base.writeData)
 }

@@ -38,7 +38,7 @@ func (m *Manager) dialSession(ctx context.Context, settings config.RuntimeSettin
 		return websocketDialResult{}, errInvalidWebsocketURL
 	}
 	return dialSessionWithHeaders(ctx, wsURL, settings, &websocketSessionSetup{
-		headers: headers, lifecycle: lifecycleSetup{handler: handler}, endpoint: m.endpoint,
+		headers: headers, lifecycle: lifecycleSetup{handler: handler},
 	})
 }
 
@@ -78,7 +78,7 @@ func (m *Manager) dialInboxSession(ctx context.Context, settings config.RuntimeS
 	defer cancel()
 	deadline, _ := attemptCtx.Deadline()
 	setup := websocketSessionSetup{
-		headers: dial.headers, endpoint: m.endpoint,
+		headers:   dial.headers,
 		lifecycle: lifecycleSetup{handler: handler, inboxID: m.endpoint.tunnelID, deadline: deadline},
 	}
 	result, err := dialSessionWithHeaders(attemptCtx, dial.wsURL, settings, &setup)
@@ -135,12 +135,10 @@ func classifyInboxDialError(response *http.Response, err error) error {
 }
 
 // websocketSessionSetup is what one session dial sends and expects: the
-// request headers, the lifecycle handler, and the endpoint whose feature
-// requirements the upgrade response must meet.
+// request headers and the optional lifecycle handler.
 type websocketSessionSetup struct {
 	headers   http.Header
 	lifecycle lifecycleSetup
-	endpoint  dataPlaneEndpoint
 }
 
 func dialSessionWithHeaders(ctx context.Context, wsURL string, settings config.RuntimeSettings, setup *websocketSessionSetup) (websocketDialResult, error) {
@@ -152,10 +150,6 @@ func dialSessionWithHeaders(ctx context.Context, wsURL string, settings config.R
 	result := websocketDialResult{response: resp}
 	if err != nil {
 		return result, err
-	}
-	if featureErr := setup.endpoint.requireFeatures(dataPlaneFeaturesFromResponse(resp)); featureErr != nil {
-		_ = conn.Close()
-		return result, featureErr
 	}
 	resources, err := initializeSession(conn, settings, setup.lifecycle)
 	stopCancellation()

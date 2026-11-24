@@ -22,8 +22,8 @@ import (
 	"github.com/xtaci/smux"
 
 	"github.com/fortunnels/client/internal/config"
+	sec "github.com/fortunnels/client/internal/security"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
-	"github.com/fortunnels/client/shared/streamcrypto"
 	"github.com/fortunnels/client/shared/wsconn"
 )
 
@@ -57,7 +57,7 @@ func TestRecovery_RequiresMatchingReady(t *testing.T) {
 		{"oversized", strings.Repeat("x", maxPrefaceBytes) + "\n", "stream preface too long"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := newInboxWSTestServer(t, "", func(_ *smux.Session, control *smux.Stream) {
+			server := newInboxWSTestServer(t, func(_ *smux.Session, control *smux.Stream) {
 				_, err := io.WriteString(control, tc.line)
 				inboxFixtureSucceeded(t, err)
 			})
@@ -77,7 +77,7 @@ func TestRecovery_RequiresMatchingReady(t *testing.T) {
 func testInboxBufferedTerminal(t *testing.T) {
 	const terminal = "{\"event\":\"tunnel_closed\",\"tunnel_id\":\"inbox-1\",\"reason\":\"deleted\"}\n"
 	const foreign = "{\"event\":\"tunnel_closed\",\"tunnel_id\":\"foreign\",\"reason\":\"foreign\"}\n"
-	server := newInboxWSTestServer(t, "", func(_ *smux.Session, control *smux.Stream) {
+	server := newInboxWSTestServer(t, func(_ *smux.Session, control *smux.Stream) {
 		_, err := io.WriteString(control, inboxReadyTestFrame+foreign+terminal)
 		inboxFixtureSucceeded(t, err)
 	})
@@ -100,7 +100,7 @@ func testInboxBufferedTerminal(t *testing.T) {
 
 func testInboxReadyTimeout(t *testing.T) {
 	closed := make(chan error, 1)
-	server := newInboxWSTestServer(t, "", func(_ *smux.Session, control *smux.Stream) {
+	server := newInboxWSTestServer(t, func(_ *smux.Session, control *smux.Stream) {
 		_, err := control.Read(make([]byte, 1))
 		closed <- err
 	})
@@ -121,15 +121,6 @@ func testInboxReadyTimeout(t *testing.T) {
 
 func TestRecovery_KeepsStreamEncryptionAndDestinationPolicy(t *testing.T) {
 	t.Run("encrypted gateway stream and denied destinations", testInboxEncryptedDestination)
-	t.Run("server without encryption feature", func(t *testing.T) {
-		server, dials, requested := upgradeCountingServer(t, "")
-		mgr := newInboxManagerFixture(t, server.URL, true)
-		sess, err := mgr.EnsureSessionContext(t.Context())
-		require.Nil(t, sess)
-		require.ErrorIs(t, err, errStreamEncryptionUnsupported)
-		require.Equal(t, streamcrypto.VersionV2, requested.Load())
-		require.EqualValues(t, 1, dials.Load())
-	})
 }
 
 func testInboxEncryptedDestination(t *testing.T) {
@@ -149,7 +140,7 @@ func testInboxEncryptedDestination(t *testing.T) {
 	require.NoError(t, err)
 
 	peerDone := make(chan struct{})
-	server := newInboxWSTestServer(t, streamcrypto.FeatureV2, func(sess *smux.Session, control *smux.Stream) {
+	server := newInboxWSTestServer(t, func(sess *smux.Session, control *smux.Stream) {
 		defer close(peerDone)
 		_, err := io.WriteString(control, inboxReadyTestFrame)
 		if !inboxFixtureSucceeded(t, err) {
@@ -189,7 +180,7 @@ func testInboxBridgePeer(t *testing.T, session *smux.Session, addr string) {
 		return
 	}
 	defer stream.Close()
-	if !assert.Contains(t, ack, streamcrypto.ClientNonceField) {
+	if !assert.Contains(t, ack, sec.StreamFieldSalt) {
 		return
 	}
 	peer := newV2ServerPeer(t, splitConn{Reader: reader, Writer: stream}, inboxTestPSK, inboxTestID, preface, strings.TrimSpace(ack))
@@ -207,7 +198,7 @@ func testInboxDeniedDestination(t *testing.T, session *smux.Session, addr string
 	if stream != nil {
 		defer stream.Close()
 		assert.Contains(t, ack, errDestinationNotAllowed.Error())
-		assert.NotContains(t, ack, streamcrypto.ClientNonceField)
+		assert.NotContains(t, ack, sec.StreamFieldSalt)
 	}
 }
 
@@ -218,7 +209,7 @@ func openInboxTestStream(t *testing.T, session *smux.Session, addr string) (*smu
 		return nil, "", nil, ""
 	}
 	inboxFixtureSucceeded(t, stream.SetDeadline(time.Now().Add(2*time.Second)))
-	preface := fmt.Sprintf("{\"dst\":%q,\"proto\":\"tcp\",\"sid\":\"5e\"}", addr)
+	preface := fmt.Sprintf("{\"dst\":%q,\"proto\":\"tcp\",\"psk\":\"v2\",\"psk_salt\":\"000102030405060708090a0b0c0d0e0f\"}", addr)
 	_, err = io.WriteString(stream, preface+"\n")
 	inboxFixtureSucceeded(t, err)
 	reader := bufio.NewReader(stream)
@@ -246,7 +237,7 @@ func inboxTestGrant(_ context.Context) (http.Header, bool, error) {
 	return headers, false, nil
 }
 
-func newInboxWSTestServer(t *testing.T, features string, handle func(*smux.Session, *smux.Stream)) *httptest.Server {
+func newInboxWSTestServer(t *testing.T, handle func(*smux.Session, *smux.Stream)) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "dataplane", r.URL.Query().Get("scope"))
@@ -255,13 +246,8 @@ func newInboxWSTestServer(t *testing.T, features string, handle func(*smux.Sessi
 		assert.Equal(t, "Bearer account-token", r.Header.Get("Authorization"))
 		assert.Equal(t, "issued-key", r.Header.Get(headerDataPlaneAuth))
 		assert.Equal(t, "one-use-ticket", r.Header.Get(protocolv1.AttachmentHeader))
-		headers := http.Header{}
-		if features != "" {
-			headers.Set(headerDataPlaneFeatures, features)
-			assert.Equal(t, streamcrypto.VersionV2, r.Header.Get(streamcrypto.RequestHeader))
-		}
 		upgrader := websocket.Upgrader{}
-		conn, err := upgrader.Upgrade(w, r, headers)
+		conn, err := upgrader.Upgrade(w, r, http.Header{})
 		if !inboxFixtureSucceeded(t, err) {
 			return
 		}

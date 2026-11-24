@@ -21,7 +21,6 @@ import (
 	"github.com/xtaci/smux"
 
 	"github.com/fortunnels/client/internal/config"
-	"github.com/fortunnels/client/shared/streamcrypto"
 )
 
 type stoppableTicker interface {
@@ -38,8 +37,6 @@ func CreateDataPlaneSession(serverURL, tunnelID string, settings config.RuntimeS
 
 // createDataPlaneSessionWithFeatures is CreateDataPlaneSession that also
 // returns the optional features the server advertised on the upgrade response.
-// An endpoint that encrypts streams fails permanently on a server without
-// stream encryption v2.
 func createDataPlaneSessionWithFeatures(
 	endpoint dataPlaneEndpoint, settings config.RuntimeSettings,
 ) (*smux.Session, dataPlaneFeatures, func(), error) {
@@ -59,10 +56,6 @@ func createDataPlaneSessionWithFeatures(
 		return nil, dataPlaneFeatures{}, nil, fmt.Errorf("ws dial: %w", err)
 	}
 	features := dataPlaneFeaturesFromResponse(resp)
-	if featureErr := endpoint.requireFeatures(features); featureErr != nil {
-		_ = conn.Close()
-		return nil, dataPlaneFeatures{}, nil, featureErr
-	}
 
 	pingDone := make(chan struct{})
 	pingTicker := time.NewTicker(settings.PingInterval)
@@ -106,11 +99,8 @@ type Manager struct {
 }
 
 // dataPlaneEndpoint identifies the tunnel data plane this manager dials.
-// streamV2 is set when the client encrypts streams (--encrypt): every dial
-// then asks for stream encryption v2 and requires the server to support it.
 type dataPlaneEndpoint struct {
 	serverURL, tunnelID, authToken string
-	streamV2                       bool
 	inboxGrant                     InboxGrant
 }
 
@@ -122,8 +112,7 @@ type dialRequest struct {
 	authToken string
 }
 
-// dialParams builds the dial request; an encrypting endpoint asks for stream
-// encryption v2.
+// dialParams builds the authenticated data-plane dial request.
 func (e dataPlaneEndpoint) dialParams() (dialRequest, error) {
 	wsURL, origin, authToken, err := buildWebSocketURL(e.serverURL, e.tunnelID, e.authToken)
 	if err != nil {
@@ -132,9 +121,6 @@ func (e dataPlaneEndpoint) dialParams() (dialRequest, error) {
 	headers := http.Header{}
 	headers.Set("Origin", origin)
 	headers.Set(headerDataPlaneAuth, authToken)
-	if e.streamV2 {
-		headers.Set(streamcrypto.RequestHeader, streamcrypto.VersionV2)
-	}
 	return dialRequest{wsURL: wsURL, headers: headers, authToken: authToken}, nil
 }
 

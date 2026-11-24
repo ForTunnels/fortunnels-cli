@@ -67,6 +67,15 @@ func TestEnforceEncryptionRequirements(t *testing.T) {
 	}
 }
 
+func TestValidate_EncryptRequireV2NeedsEncrypt(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.EncryptRequireV2 = true
+	require.ErrorIs(t, Validate(cfg), errEncryptRequireV2)
+	cfg.Encrypt = true
+	cfg.PSK = "0123456789abcdef0123456789abcdef"
+	require.NoError(t, enforceEncryptionRequirements(cfg))
+}
+
 func TestValidateServerURL(t *testing.T) {
 	tests := []struct {
 		name      string
