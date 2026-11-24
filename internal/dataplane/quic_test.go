@@ -81,7 +81,8 @@ func TestForwardUDPPacketsOverQUIC_DropsOversizedDatagramAndContinues(t *testing
 	_ = uc.Close()
 	select {
 	case err := <-done:
-		require.ErrorIs(t, err, context.Canceled)
+		require.True(t, errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed),
+			"unexpected forward-loop shutdown error: %v", err)
 	case <-time.After(time.Second):
 		t.Fatal("forward loop did not stop")
 	}

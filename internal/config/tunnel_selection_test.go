@@ -23,8 +23,7 @@ func parseRecoveryTestFlags(t *testing.T, args ...string) (*Config, error) {
 func TestParse_RejectsRemovedRecoveryFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{"--keep-tunnel", "http", "8080"},
-		{"--tunnel-id=x"},
-		{"--tunnel-id", "x"},
+		{"--keep-tunnel=true", "http", "8080"},
 	} {
 		_, err := parseRecoveryTestFlags(t, append([]string{"--token=fixture"}, args...)...)
 		require.ErrorContains(t, err, "flag provided but not defined", args)

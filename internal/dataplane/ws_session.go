@@ -6,7 +6,11 @@ package dataplane
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -14,6 +18,7 @@ import (
 	"github.com/xtaci/smux"
 
 	"github.com/fortunnels/client/internal/config"
+	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 	"github.com/fortunnels/client/shared/wsconn"
 )
 
@@ -25,11 +30,108 @@ type websocketDialResult struct {
 }
 
 func (m *Manager) dialSession(ctx context.Context, settings config.RuntimeSettings, handler LifecycleHandler) (websocketDialResult, error) {
+	if m.endpoint.inboxGrant != nil {
+		return m.dialInboxSession(ctx, settings, handler)
+	}
 	wsURL, headers := m.sessionDialParams()
 	if wsURL == "" {
 		return websocketDialResult{}, errInvalidWebsocketURL
 	}
-	return dialSessionWithHeaders(ctx, wsURL, settings, websocketSessionSetup{headers: headers, lifecycle: handler, endpoint: m.endpoint})
+	return dialSessionWithHeaders(ctx, wsURL, settings, &websocketSessionSetup{
+		headers: headers, lifecycle: lifecycleSetup{handler: handler}, endpoint: m.endpoint,
+	})
+}
+
+const (
+	inboxAttachmentEpisode = 150 * time.Second
+	inboxAttachmentTimeout = 5 * time.Second
+)
+
+// InboxGrant returns fresh headers for one upgrade attempt. A failed request
+// reports whether it can be retried within the current attachment episode.
+type InboxGrant func(context.Context) (headers http.Header, retryable bool, err error)
+
+// NewInboxAttachmentManager creates the data plane for a webhook inbox. The
+// manager owns grant retries, readiness, and reconnection of the live session.
+func NewInboxAttachmentManager(tunnel *IncomingTunnel, runtime config.RuntimeSettings, grant InboxGrant) *Manager {
+	mgr := newIncomingDataPlaneManager(tunnel, runtime)
+	mgr.endpoint.inboxGrant = grant
+	return mgr
+}
+
+func (m *Manager) dialInboxSession(ctx context.Context, settings config.RuntimeSettings, handler LifecycleHandler) (websocketDialResult, error) {
+	grantCtx, cancel := context.WithTimeout(ctx, inboxAttachmentTimeout)
+	headers, retryable, err := m.endpoint.inboxGrant(grantCtx)
+	cancel()
+	if err != nil {
+		if !retryable {
+			err = permanentError{err}
+		}
+		return websocketDialResult{}, err
+	}
+
+	dial, err := m.endpoint.inboxDialParams(headers)
+	if err != nil {
+		return websocketDialResult{}, errInvalidWebsocketURL
+	}
+	attemptCtx, cancel := context.WithTimeout(ctx, inboxAttachmentTimeout)
+	defer cancel()
+	deadline, _ := attemptCtx.Deadline()
+	setup := websocketSessionSetup{
+		headers: dial.headers, endpoint: m.endpoint,
+		lifecycle: lifecycleSetup{handler: handler, inboxID: m.endpoint.tunnelID, deadline: deadline},
+	}
+	result, err := dialSessionWithHeaders(attemptCtx, dial.wsURL, settings, &setup)
+	if err != nil {
+		return websocketDialResult{}, classifyInboxDialError(result.response, err)
+	}
+	return result, nil
+}
+
+func (e dataPlaneEndpoint) inboxDialParams(grant http.Header) (dialRequest, error) {
+	dial, err := e.dialParams()
+	if err != nil {
+		return dialRequest{}, err
+	}
+	endpoint, err := url.Parse(dial.wsURL)
+	if err != nil {
+		return dialRequest{}, err
+	}
+	// The current server uses mode=data to dispatch to the scoped data plane.
+	endpoint.RawQuery = url.Values{"mode": {"data"}, "scope": {"dataplane"}, "tunnel_id": {e.tunnelID}}.Encode()
+	endpoint.Fragment = ""
+	dial.wsURL = endpoint.String()
+	for _, name := range []string{"Authorization", "Cookie", headerDataPlaneAuth, protocolv1.AttachmentHeader} {
+		dial.headers.Del(name)
+		for _, value := range grant.Values(name) {
+			dial.headers.Add(name, value)
+		}
+	}
+	return dial, nil
+}
+
+var (
+	errInboxUpgrade       = errors.New("inbox data-plane connection failed before readiness")
+	errInboxUpgradeDenied = errors.New("inbox data-plane upgrade rejected")
+)
+
+func classifyInboxDialError(response *http.Response, err error) error {
+	var permanent permanentError
+	if errors.As(err, &permanent) {
+		return err
+	}
+	if response != nil && response.StatusCode != http.StatusSwitchingProtocols {
+		return permanentError{fmt.Errorf("%w (HTTP %d)", errInboxUpgradeDenied, response.StatusCode)}
+	}
+	if errors.Is(err, errInboxReadyEnded) {
+		return errInboxReadyEnded
+	}
+	var network *net.OpError
+	if errors.As(err, &network) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return errInboxUpgrade
+	}
+	return permanentError{errInboxUpgrade}
 }
 
 // websocketSessionSetup is what one session dial sends and expects: the
@@ -37,11 +139,11 @@ func (m *Manager) dialSession(ctx context.Context, settings config.RuntimeSettin
 // requirements the upgrade response must meet.
 type websocketSessionSetup struct {
 	headers   http.Header
-	lifecycle LifecycleHandler
+	lifecycle lifecycleSetup
 	endpoint  dataPlaneEndpoint
 }
 
-func dialSessionWithHeaders(ctx context.Context, wsURL string, settings config.RuntimeSettings, setup websocketSessionSetup) (websocketDialResult, error) {
+func dialSessionWithHeaders(ctx context.Context, wsURL string, settings config.RuntimeSettings, setup *websocketSessionSetup) (websocketDialResult, error) {
 	conn, resp, stopCancellation, err := dialWebSocketContext(ctx, wsURL, setup.headers)
 	defer stopCancellation()
 	if resp != nil && resp.Body != nil {

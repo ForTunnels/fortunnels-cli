@@ -108,6 +108,8 @@ type IncomingTunnel struct {
 	AllowedPorts []int
 	// Encryption is the PSK layer applied to the payload of incoming streams.
 	Encryption config.EncryptionSettings
+	// Manager is the established session for an attached inbox, when present.
+	Manager *Manager
 }
 
 func StartDataPlaneServeIncomingContext(
@@ -131,8 +133,11 @@ func startIncomingDataPlaneContext(
 	handleStream incomingStreamHandler,
 	errorLabel string,
 ) error {
-	mgr := newIncomingDataPlaneManager(tunnel, runtime)
-	mgr.SetLifecycleHandler(onLifecycle)
+	mgr := tunnel.Manager
+	if mgr == nil {
+		mgr = newIncomingDataPlaneManager(tunnel, runtime)
+		mgr.SetLifecycleHandler(onLifecycle)
+	}
 	defer mgr.Close()
 	stopCloser := make(chan struct{})
 	go func() {

@@ -14,11 +14,15 @@ import (
 	"github.com/fortunnels/client/internal/support"
 )
 
-// TunnelSelection describes the local target and the reserved address to serve.
+// TunnelSelection describes the local target and the reserved address or inbox to serve.
 type TunnelSelection struct {
 	Protocol   string
 	TargetAddr string
 	URL        string
+	TunnelID   string
+	// An explicit empty value must not be replaced with the saved value.
+	protocolProvided bool
+	targetProvided   bool
 	// AllowPorts is the raw --allow-ports list; AllowedPorts holds its parsed
 	// ports, the only ports besides the target port that server-opened streams
 	// may reach on the target host.
@@ -35,6 +39,7 @@ func registerTunnelFlags(fs *flag.FlagSet, s *TunnelSelection) {
 	fs.StringVar(&s.TargetAddr, "local", s.TargetAddr, "Target address to tunnel")
 	fs.StringVar(&s.Protocol, "protocol", s.Protocol, "Protocol (http, https, tcp, udp)")
 	fs.StringVar(&s.URL, "url", "", "Reserved address to serve, e.g. myapp.<domain>, tcp://<host>:<port> or udp://<host>:<port>")
+	fs.StringVar(&s.TunnelID, "tunnel-id", "", "Attach to a webhook inbox owned by your account")
 	fs.StringVar(&s.AllowPorts, "allow-ports", "",
 		"Comma-separated extra ports on the target host the server may connect to, e.g. 3001,3002 for webhook gateway local-port destinations")
 }
