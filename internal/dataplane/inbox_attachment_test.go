@@ -120,10 +120,6 @@ func testInboxReadyTimeout(t *testing.T) {
 }
 
 func TestRecovery_KeepsStreamEncryptionAndDestinationPolicy(t *testing.T) {
-	t.Run("encrypted gateway stream and denied destinations", testInboxEncryptedDestination)
-}
-
-func testInboxEncryptedDestination(t *testing.T) {
 	addr, cleanup := createTestTCPServer(t, func(conn net.Conn) {
 		defer conn.Close()
 		msg := make([]byte, 4)
