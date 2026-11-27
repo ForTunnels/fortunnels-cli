@@ -31,12 +31,12 @@ type pskVectorFrame struct {
 func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }
 
 type pskVectorDirection struct {
-	KeyHex string           `json:"derived_hex"`
+	KeyHex string           `json:"key_hex"`
 	Frames []pskVectorFrame `json:"frames"`
 }
 
 type pskVectors struct {
-	Secret     string             `json:"psk_input"`
+	Secret     string             `json:"secret"`
 	TunnelID   string             `json:"tunnel_id"`
 	Transcript string             `json:"transcript"`
 	ClientSalt string             `json:"client_salt_hex"`
