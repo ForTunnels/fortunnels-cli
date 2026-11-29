@@ -24,8 +24,6 @@ func hintForCode(code string) string {
 		return "This address is not available to your account. Check it or reserve another one on the Tunnels page."
 	case ctrl.CodeInvalidURL:
 		return "Use label.<domain> or an http(s) URL for HTTP, tcp://host:port for TCP and udp://host:port for UDP, on this server's domain."
-	case ctrl.CodeQuotaExceeded:
-		return "Your plan has no free reserved addresses. Release one or upgrade to a plan with more."
 	case ctrl.CodeFeatureDisabled:
 		return "Reserved and custom addresses are not available on your plan; they need a paid plan."
 	case ctrl.CodeAddressInUse:
@@ -35,16 +33,25 @@ func hintForCode(code string) string {
 	}
 }
 
-// reservationHint returns the hint for a reserved-address refusal, or an empty string for any other error.
+// reservationHint returns the hint for an address or quota refusal, or an empty string for other errors.
 func reservationHint(err error) string {
 	var createErr *ctrl.TunnelCreateError
 	if !errors.As(err, &createErr) {
 		return ""
 	}
+	if createErr.Code == ctrl.CodeQuotaExceeded {
+		switch createErr.Quota {
+		case "max_concurrent_tunnels":
+			return "Your plan's concurrent tunnel limit is reached. Stop an active tunnel or upgrade your plan."
+		case "max_reserved_addresses":
+			return "Your plan has no free reserved addresses. Release one or upgrade to a plan with more."
+		}
+		return "Your plan's quota is reached. Check your plan limits or upgrade your plan."
+	}
 	return hintForCode(createErr.Code)
 }
 
-// withReservationHint appends the hint for err when it is a reserved-address refusal.
+// withReservationHint appends the applicable address or quota hint to err.
 func withReservationHint(err error) error {
 	hint := reservationHint(err)
 	if err == nil || hint == "" {

@@ -248,6 +248,7 @@ type APIError struct {
 	Error   string `json:"error,omitempty"`
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message,omitempty"`
+	Quota   string `json:"quota,omitempty"`
 }
 
 type LifecycleEventPayload struct {
