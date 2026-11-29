@@ -46,6 +46,7 @@ type TunnelCreateError struct {
 	Status  int
 	Code    string
 	Message string
+	Quota   string
 }
 
 func (e *TunnelCreateError) Error() string {
@@ -140,6 +141,7 @@ func decodeTunnelCreateError(status int, body []byte) error {
 			Status:  status,
 			Code:    support.SanitizeTerminalText(apiErr.Code),
 			Message: truncateErrorBody(support.SanitizeTerminalText(message)),
+			Quota:   support.SanitizeTerminalText(apiErr.Quota),
 		}
 	}
 	return &TunnelCreateError{Status: status, Message: truncateErrorBody(support.SanitizeTerminalText(strings.TrimSpace(string(body))))}

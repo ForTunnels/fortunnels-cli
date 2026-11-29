@@ -6,6 +6,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,7 +22,6 @@ func TestMain_URLErrorHints(t *testing.T) {
 		ctrl.CodeReservationNotFound: "Tunnels page",
 		ctrl.CodeAddressUnavailable:  "not available to your account",
 		ctrl.CodeInvalidURL:          "tcp://host:port",
-		ctrl.CodeQuotaExceeded:       "no free reserved addresses",
 		ctrl.CodeFeatureDisabled:     "need a paid plan",
 		ctrl.CodeAddressInUse:        "Stop the other client",
 	}
@@ -35,6 +36,30 @@ func TestMain_URLErrorHints(t *testing.T) {
 			assert.Contains(t, got.Error(), "server says no")
 			assert.Contains(t, got.Error(), "Hint: ")
 			assert.Contains(t, got.Error(), want)
+		})
+	}
+}
+
+func TestQuotaHintsFromServerResponse(t *testing.T) {
+	for _, tc := range []struct{ quota, want string }{
+		{"max_concurrent_tunnels", "concurrent tunnel limit"},
+		{"max_reserved_addresses", "no free reserved addresses"},
+		{"unknown", "quota is reached"},
+		{"", "quota is reached"},
+	} {
+		t.Run(tc.quota, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = fmt.Fprintf(w, `{"error":"forbidden","code":"quota_exceeded","quota":%q}`, tc.quota)
+			}))
+			defer server.Close()
+			_, err := ctrl.CreateTunnelWithClient(server.URL, "localhost:3000", "http", "", server.Client(), "", "")
+			require.Error(t, err)
+			got := withReservationHint(err).Error()
+			assert.Contains(t, got, tc.want)
+			if tc.quota != "max_reserved_addresses" {
+				assert.NotContains(t, got, "reserved addresses")
+			}
 		})
 	}
 }
