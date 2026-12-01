@@ -68,10 +68,10 @@ func CreateTunnelWithClient(
 	client *http.Client,
 	bearer, csrf string,
 ) (*CreatedTunnel, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	return createTunnelRequest(ctx, serverURL+"/api/tunnels", requestAuth{client: client, bearer: bearer, csrf: csrf},
-		tunnelCreationBody(localAddr, protocol, userID))
+	return createTunnelRequest(context.Background(), &CreateRequest{
+		ServerURL: serverURL, LocalAddr: localAddr, Protocol: protocol, UserID: userID,
+		Client: client, Bearer: bearer, CSRF: csrf,
+	})
 }
 
 func tunnelCreationBody(localAddr, protocol, userID string) *protocolv1.TunnelCreateRequest {
@@ -94,19 +94,35 @@ func tunnelCreationBody(localAddr, protocol, userID string) *protocolv1.TunnelCr
 	return &requestBody
 }
 
-func createTunnelRequest(ctx context.Context, endpoint string, auth requestAuth, body *protocolv1.TunnelCreateRequest) (*CreatedTunnel, error) {
+func newTunnelCreateRequest(ctx context.Context, input *CreateRequest) (*http.Request, error) {
+	body := tunnelCreationBody(input.LocalAddr, input.Protocol, input.UserID)
+	body.URL = input.URL
 	jsonData, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewBuffer(jsonData))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, input.ServerURL+"/api/tunnels", bytes.NewBuffer(jsonData))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	// Without Accept the server answers plan denials with an HTML page instead of the JSON error code.
 	req.Header.Set("Accept", "application/json")
+	if protocolv1.ValidClientVersion(input.ClientVersion) {
+		req.Header.Set(protocolv1.ClientVersionHeader, input.ClientVersion)
+	}
+	return req, nil
+}
+
+func createTunnelRequest(ctx context.Context, input *CreateRequest) (*CreatedTunnel, error) {
+	ctx, cancel := context.WithTimeout(ctx, createAttemptTimeout)
+	defer cancel()
+	req, err := newTunnelCreateRequest(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	auth := requestAuth{client: input.Client, bearer: input.Bearer, csrf: input.CSRF}
 	resp, err := auth.do(req)
 	if err != nil {
 		return nil, err

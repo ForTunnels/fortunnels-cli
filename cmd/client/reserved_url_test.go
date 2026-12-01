@@ -13,8 +13,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/fortunnels/client/internal/config"
 	ctrl "github.com/fortunnels/client/internal/control"
 )
+
+func TestNewCreateRequestIncludesCLIBuildVersion(t *testing.T) {
+	request := newCreateRequest(&config.Config{}, nil, "", "")
+	require.Equal(t, version, request.ClientVersion)
+}
 
 func TestMain_URLErrorHints(t *testing.T) {
 	cases := map[string]string{

@@ -1,10 +1,20 @@
 package v1
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestValidClientVersion(t *testing.T) {
+	require.True(t, ValidClientVersion("1"))
+	require.True(t, ValidClientVersion("2026.12.1-rc_1+build"))
+	require.True(t, ValidClientVersion(strings.Repeat("a", 64)))
+	for _, invalid := range []string{"", "release 1", "rélease", strings.Repeat("a", 65)} {
+		require.False(t, ValidClientVersion(invalid), "%q", invalid)
+	}
+}
 
 func TestNewEnvelope(t *testing.T) {
 	env := NewEnvelope(MessageTypePing, nil)

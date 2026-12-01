@@ -14,7 +14,30 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
+
+func TestCreateTunnel_ReportsOnlyValidBuildVersions(t *testing.T) {
+	for _, version := range []string{"2026.12.1+abc", "", "invalid\nversion"} {
+		t.Run(version, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				expected := version
+				if version == "invalid\nversion" {
+					expected = ""
+				}
+				assert.Equal(t, expected, r.Header.Get(protocolv1.ClientVersionHeader))
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":"t1"}`))
+			}))
+			defer server.Close()
+			req := &CreateRequest{ServerURL: server.URL, LocalAddr: "localhost:3000", Protocol: "http", ClientVersion: version}
+			created, err := CreateTunnelWithRetry(t.Context(), req, fastRetry(time.Second), nil)
+			require.NoError(t, err)
+			assert.Equal(t, "t1", created.ID)
+		})
+	}
+}
 
 func conflictServer(t *testing.T, conflicts int32, code string, urls chan<- string) *httptest.Server {
 	t.Helper()

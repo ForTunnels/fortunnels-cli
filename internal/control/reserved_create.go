@@ -38,6 +38,8 @@ type CreateRequest struct {
 	Client *http.Client
 	Bearer string
 	CSRF   string
+	// ClientVersion is the optional diagnostic build identifier.
+	ClientVersion string
 }
 
 // InUseRetry bounds how long creation waits for a live session to release a reserved address.
@@ -72,7 +74,7 @@ func CreateTunnelWithRetry(ctx context.Context, req *CreateRequest, retry InUseR
 	pause := retry.Initial
 	announced := false
 	for {
-		created, err := createOnce(ctx, req)
+		created, err := createTunnelRequest(ctx, req)
 		if err == nil || !IsAddressInUse(err) {
 			return created, err
 		}
@@ -88,14 +90,6 @@ func CreateTunnelWithRetry(ctx context.Context, req *CreateRequest, retry InUseR
 		}
 		pause = min(pause*2, retry.Max)
 	}
-}
-
-func createOnce(ctx context.Context, req *CreateRequest) (*CreatedTunnel, error) {
-	attemptCtx, cancel := context.WithTimeout(ctx, createAttemptTimeout)
-	defer cancel()
-	body := tunnelCreationBody(req.LocalAddr, req.Protocol, req.UserID)
-	body.URL = req.URL
-	return createTunnelRequest(attemptCtx, req.ServerURL+"/api/tunnels", requestAuth{client: req.Client, bearer: req.Bearer, csrf: req.CSRF}, body)
 }
 
 func sleepContext(ctx context.Context, pause time.Duration) error {
