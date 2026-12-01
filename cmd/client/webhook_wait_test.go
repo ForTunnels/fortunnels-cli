@@ -159,3 +159,14 @@ func TestWebhookWaitExpiredUsesPollResult(t *testing.T) {
 		})
 	}
 }
+
+func TestWebhookMockListCapabilityUnavailable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"code": "capability_unavailable", "message": "mock capability is not enabled"})
+	}))
+	defer server.Close()
+	code, _, stderr := captureCLI(t, "mock", "list", "--api-url", server.URL, "--api-token", "test-token", "--endpoint", "ep-1")
+	if code != exitError || !strings.Contains(stderr, "capability_unavailable") || !strings.Contains(stderr, "mock capability is not enabled") {
+		t.Fatalf("exit=%d stderr=%q", code, stderr)
+	}
+}

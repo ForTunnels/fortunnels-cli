@@ -57,10 +57,11 @@ func newBackendStateReporter(protocol string, output io.Writer) BackendStateRepo
 			if !wasDown {
 				fmt.Fprintf(
 					output,
-					"⚠️  Backend unreachable for %s (%s) — tunnel remains active; %s. Start the local backend on this target.\n",
+					"⚠️  Backend unreachable for %s (%s) — tunnel remains active; %s. Start the backend on this target.%s\n",
 					dst,
 					backendProtocolLabel(protocol),
 					backendRetryGuidance(protocol),
+					backendLoopbackGuidance(dst),
 				)
 			}
 			state[dst] = true
@@ -71,6 +72,18 @@ func newBackendStateReporter(protocol string, output io.Writer) BackendStateRepo
 			state[dst] = false
 		}
 	}
+}
+
+func backendLoopbackGuidance(dst string) string {
+	host, _, err := net.SplitHostPort(dst)
+	if err != nil {
+		return ""
+	}
+	ip := net.ParseIP(host)
+	if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+		return ""
+	}
+	return " If localhost works but 127.0.0.1 fails (or vice versa), check whether the backend listens on IPv4, IPv6, or both; use a matching target."
 }
 
 func backendProtocolLabel(protocol string) string {
