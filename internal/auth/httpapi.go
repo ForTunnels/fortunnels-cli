@@ -86,10 +86,9 @@ func loginLocal(client *http.Client, serverURL, login, password string) error {
 
 // bootstrapCSRFCookie performs a safe GET so the server can set csrf_token (CSRF middleware on GET).
 func bootstrapCSRFCookie(client *http.Client, serverURL string) error {
-	u := strings.TrimRight(serverURL, "/") + "/auth/me"
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
+	req, err := sessionInfoRequest(ctx, serverURL)
 	if err != nil {
 		return fmt.Errorf("csrf bootstrap: %w", err)
 	}
@@ -105,6 +104,10 @@ func bootstrapCSRFCookie(client *http.Client, serverURL string) error {
 		return fmt.Errorf("csrf bootstrap: server returned HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func sessionInfoRequest(ctx context.Context, serverURL string) (*http.Request, error) {
+	return http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(serverURL, "/")+"/auth/me", http.NoBody)
 }
 
 func csrfTokenFromJar(client *http.Client, serverURL string) string {

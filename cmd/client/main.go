@@ -201,6 +201,9 @@ type tunnelWatch struct {
 func watchTunnel(ctx context.Context, terminal *ctrl.TerminalCoordinator, watch *tunnelWatch) {
 	cfg := watch.cfg
 	runtime := cfg.RuntimeSettings()
+	if watch.client != nil && watch.client.Jar != nil && watch.bearer == "" {
+		go auth.RunSessionRenewal(ctx, watch.client, cfg.ServerURL)
+	}
 	go ctrl.RunFallbackLifecyclePollerWithReasonContext(ctx, watch.client, cfg.ServerURL, watch.id, watch.bearer, terminal.Signal, runtime.WatchInterval)
 	if cfg.WatchWS {
 		go ctrl.RunLifecycleWatch(ctx, watch.client, cfg.ServerURL, watch.id, watch.bearer, runtime, terminal.Signal)
