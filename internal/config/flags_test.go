@@ -287,16 +287,9 @@ func TestParse_ExplicitTargetIsUnchanged(t *testing.T) {
 	assert.Equal(t, "[::1]:5433", cfg.TargetAddr)
 }
 
-func TestParseRejectsRemovedEndpointFlags(t *testing.T) {
-	for _, args := range [][]string{
-		{"client", "-server", "https://example.com"},
-		{"client", "--server", "https://example.com"},
-		{"client", "--allow-insecure-http"},
-	} {
-		_, err := testParseWithArgs(t, args)
-		require.Error(t, err)
-		assert.ErrorContains(t, err, "flag provided but not defined")
-	}
+func TestParseRejectsInsecureHTTPOverrideFlag(t *testing.T) {
+	_, err := testParseWithArgs(t, []string{"client", "--allow-insecure-http"})
+	require.ErrorContains(t, err, "flag provided but not defined")
 }
 
 func TestParse_RejectsTooManyPositionals(t *testing.T) {
@@ -335,7 +328,7 @@ func TestApplySecretSourcesFromEnv(t *testing.T) {
 	t.Setenv("FORTUNNELS_PSK", "env-psk")
 
 	cfg := &Config{}
-	if err := applySecretSources(cfg); err != nil {
+	if err := applySecretSources(cfg, false); err != nil {
 		require.NoError(t, err, "applySecretSources() unexpected error: %v")
 	}
 	if cfg.Token != "env-token" {
@@ -363,7 +356,7 @@ func TestApplySecretSourcesFilePrecedence(t *testing.T) {
 	}
 
 	cfg := &Config{TokenFile: f.Name()}
-	if err := applySecretSources(cfg); err != nil {
+	if err := applySecretSources(cfg, false); err != nil {
 		require.NoError(t, err, "applySecretSources() unexpected error: %v")
 	}
 	if cfg.Token != "file-token" {
@@ -376,7 +369,7 @@ func TestApplySecretSourcesStdinConflict(t *testing.T) {
 		TokenFromStdin:  true,
 		EncryptionFlags: EncryptionFlags{PSKFromStdin: true},
 	}
-	if err := applySecretSources(cfg); err == nil {
+	if err := applySecretSources(cfg, false); err == nil {
 		t.Fatalf("applySecretSources() expected error for multiple stdin flags")
 	}
 }

@@ -341,7 +341,7 @@ func TestHandleControlMessageRepeatedTunnelUpdatedStatus(t *testing.T) {
 		t.Fatal("done channel should not be closed for non-terminal status update")
 	default:
 	}
-	assert.Equal(t, 1, strings.Count(output, "⏸️ Tunnel status changed to paused on server\n"))
+	assert.Equal(t, 1, strings.Count(output, "Tunnel status changed to paused on server\n"))
 }
 
 func TestHandleControlMessageSuppressesInitialActive(t *testing.T) {
@@ -362,7 +362,7 @@ func TestHandleControlMessageSuppressesInitialActive(t *testing.T) {
 		t.Fatal("done channel should not be closed for active status update")
 	default:
 	}
-	assert.Equal(t, 0, strings.Count(output, "✅ Tunnel status changed to active on server"))
+	assert.Equal(t, 0, strings.Count(output, "Tunnel status changed to active on server"))
 }
 
 func TestTunnelStatusFromPayload(t *testing.T) {

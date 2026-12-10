@@ -10,8 +10,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -153,7 +156,8 @@ func testOrdinaryCommandCleanup(t *testing.T) {
 	defer server.Close()
 	ctx, stop := context.WithCancel(t.Context())
 	stop()
-	err := waitForDataPlaneServe(ctx, ctrl.NewTerminalCoordinator(nil, nil), make(chan error), server.URL, "ordinary", nil, "", "")
+	cleanup := createdTunnelCleanup(false, func() { ctrl.DeleteTunnelWithClient(ctx, server.URL, "ordinary", nil, "", "") })
+	err := waitForDataPlaneServe(ctx, ctrl.NewTerminalCoordinator(nil, nil), make(chan error), cleanup)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, calls.Load())
 }
@@ -230,4 +234,74 @@ func serveInboxControl(t *testing.T, w http.ResponseWriter, r *http.Request, han
 	if inboxFixtureSucceeded(t, err) && assert.Equal(t, "{\"proto\":\"control\"}\n", line) {
 		handle(stream)
 	}
+}
+
+// TestCreatedTunnelCleanupPolicyOwnership exercises the actual HTTP cleanup for
+// both bearer and cookie-only ownership, including competing local exits.
+func TestCreatedTunnelCleanupPolicyOwnership(t *testing.T) {
+	for _, bearer := range []string{"owner-token", ""} {
+		t.Run(fmt.Sprintf("bearer=%t", bearer != ""), func(t *testing.T) {
+			var deletes atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				deletes.Add(1)
+				assert.Equal(t, http.MethodDelete, r.Method)
+				assert.Equal(t, "csrf-value", r.Header.Get("X-CSRF-Token"))
+				if bearer != "" {
+					assert.Equal(t, "Bearer "+bearer, r.Header.Get("Authorization"))
+				} else {
+					cookie, err := r.Cookie("session")
+					if assert.NoError(t, err) {
+						assert.Equal(t, "owner", cookie.Value)
+					}
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer server.Close()
+			jar, err := cookiejar.New(nil)
+			require.NoError(t, err)
+			origin, err := url.Parse(server.URL)
+			require.NoError(t, err)
+			jar.SetCookies(origin, []*http.Cookie{{Name: "session", Value: "owner"}})
+			client := &http.Client{Jar: jar}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			cleanup := createdTunnelCleanup(false, func() { ctrl.DeleteTunnelWithClient(ctx, server.URL, "owned", client, bearer, "csrf-value") })
+			var wg sync.WaitGroup
+			errCh := make(chan error, 1)
+			errCh <- assert.AnError
+			wg.Go(func() { _ = waitForDataPlaneServe(t.Context(), newTestTerminal(), errCh, cleanup) })
+			wg.Go(func() { _ = waitForDataPlaneServe(ctx, newTestTerminal(), make(chan error), cleanup) })
+			wg.Wait()
+			require.EqualValues(t, 1, deletes.Load())
+		})
+	}
+}
+
+func TestCreatedTunnelCleanupPolicyLegacyBearer(t *testing.T) {
+	var deletes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deletes.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"id":"legacy-guest","user_id":0,"protocol":"http"}`)
+	}))
+	defer server.Close()
+	isolateTunnelProfile(t, server.URL, "")
+	cfg, err := parseTunnelTestArgs(t, "8000", "--server", server.URL, "--token", "rejected-token")
+	require.NoError(t, err)
+	err = runClientWorkflow(cfg)
+	require.ErrorContains(t, err, "bearer token was not accepted")
+	require.Zero(t, deletes.Load())
+}
+
+func TestCreatedTunnelCleanupPolicyOwnedInterrupt(t *testing.T) {
+	endpoint := &guestCleanupEndpoint{upgraded: make(chan struct{}), ownedDeletes: make(chan string, 1)}
+	require.NoError(t, interruptCreatedTunnel(t, endpoint))
+	require.EqualValues(t, 1, endpoint.deletes.Load())
+	require.Len(t, endpoint.ownedDeletes, 1)
+	require.Equal(t, "tunnel-9", <-endpoint.ownedDeletes)
 }

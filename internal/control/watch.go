@@ -20,6 +20,7 @@ import (
 
 	"github.com/fortunnels/client/internal/config"
 	"github.com/fortunnels/client/internal/dataplane"
+	"github.com/fortunnels/client/internal/serverorigin"
 	"github.com/fortunnels/client/internal/support"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 	"github.com/fortunnels/client/shared/wsconn"
@@ -235,12 +236,12 @@ func ensurePollClient(httpClient *http.Client) *http.Client {
 }
 
 // RunFallbackLifecyclePollerWithReasonContext polls the server and calls onTerminal
-// when the tunnel is deleted or expired. Use it for HTTP/TCP/UDP modes that lack
-// in-band lifecycle. Polling stops as soon as ctx is canceled, e.g. when another
-// signal wins.
+// when the tunnel is deleted or expired, or an HTTP redirect is refused.
+// Use it for HTTP/TCP/UDP modes that lack in-band lifecycle. Polling stops when
+// ctx is canceled, e.g. when another signal wins.
 // httpClient may be nil; when provided with a cookie jar (session auth), it is used
 // for authenticated requests. bearer is used when non-empty. The callback receives
-// a non-nil TrafficQuotaError only for combined monthly traffic exhaustion.
+// a TrafficQuotaError for combined monthly traffic exhaustion or a redirect policy error.
 func RunFallbackLifecyclePollerWithReasonContext(
 	ctx context.Context,
 	httpClient *http.Client,
@@ -299,7 +300,10 @@ func checkTunnelTerminalDetailedContext(parent context.Context, client *http.Cli
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	resp, err := client.Do(req)
-	if err != nil {
+	if requestErr := serverorigin.RedactRedirectError(err, client.CheckRedirect != nil); requestErr != nil {
+		if serverorigin.IsRedirectError(requestErr) {
+			return true, "", 0, requestErr
+		}
 		return false, "", 0, nil
 	}
 	defer resp.Body.Close()
@@ -391,13 +395,13 @@ func (w *Watcher) printTunnelStatusChange(status string) {
 	case StatusExpired:
 		return
 	case statusActive:
-		w.out.Printf("✅ Tunnel status changed to active on server\n")
+		w.out.Printf("%sTunnel status changed to active on server\n", support.TerminalEmoji("✅ "))
 	case statusPaused:
-		w.out.Printf("⏸️ Tunnel status changed to paused on server\n")
+		w.out.Printf("%sTunnel status changed to paused on server\n", support.TerminalEmoji("⏸️ "))
 	case statusNotActive:
-		w.out.Printf("⚪ Tunnel status changed to not active on server\n")
+		w.out.Printf("%sTunnel status changed to not active on server\n", support.TerminalEmoji("⚪ "))
 	default:
-		w.out.Printf("📨 Tunnel status changed on server: %s\n", support.SanitizeTerminalText(status))
+		w.out.Printf("%sTunnel status changed on server: %s\n", support.TerminalEmoji("📨 "), support.SanitizeTerminalText(status))
 	}
 }
 
@@ -412,7 +416,7 @@ func (w *Watcher) handleControlMessage(
 ) bool {
 	switch msg.Type {
 	case protocolv1.MessageTypePong:
-		w.out.Printf("💓 Ping received at %s\n", time.Now().Format("15:04:05"))
+		w.out.Printf("%sPing received at %s\n", support.TerminalEmoji("💓 "), time.Now().Format("15:04:05"))
 	case protocolv1.EventTunnelClosed:
 		payload := decodeTunnelClosePayload(msg)
 		reason := payload.Reason
@@ -452,14 +456,14 @@ func (w *Watcher) handleControlMessage(
 	case protocolv1.MessageTypeSubscribed:
 		notifyAckReceived(ackCh)
 		updateFallbackInterval(intervalCh, defaultWatchInterval)
-		w.out.Printf("📨 Message: %s\n", support.SanitizeTerminalText(msg.Type))
+		w.out.Printf("%sMessage: %s\n", support.TerminalEmoji("📨 "), support.SanitizeTerminalText(msg.Type))
 	case protocolv1.MessageTypeError:
 		var payload protocolv1.ErrorPayload
 		if err := msg.DecodePayload(&payload); err == nil && payload.Message != "" {
-			w.out.Printf("❌ Error: %s\n", support.SanitizeTerminalText(payload.Message))
+			w.out.Printf("%sError: %s\n", support.TerminalEmoji("❌ "), support.SanitizeTerminalText(payload.Message))
 		}
 	default:
-		w.out.Printf("📨 Message: %s\n", support.SanitizeTerminalText(msg.Type))
+		w.out.Printf("%sMessage: %s\n", support.TerminalEmoji("📨 "), support.SanitizeTerminalText(msg.Type))
 	}
 	return false
 }

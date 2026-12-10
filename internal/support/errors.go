@@ -9,12 +9,18 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"syscall"
 	"unicode"
+
+	"github.com/fortunnels/client/internal/serverorigin"
 )
 
-var errServerUnreachable = errors.New("❌ Unable to connect to server")
+var (
+	errServerUnreachable     = errors.New(TerminalEmoji("❌ ") + "Unable to connect to server")
+	errUnknownTunnelCreation = errors.New("unknown error")
+)
 
 // HandleTunnelCreationError formats a user-friendly error for tunnel creation failures.
 // Returns an error for the caller to handle (e.g. main exits); does not call os.Exit.
@@ -27,9 +33,9 @@ func HandleTunnelCreationError(err error, serverURL string, tunnelContext ...str
 		return fmt.Errorf("%w: %s\n   Make sure the server is running", errServerUnreachable, serverURL)
 	}
 	if err != nil {
-		return fmt.Errorf("❌ Failed to create tunnel: %w", err)
+		return fmt.Errorf("%sFailed to create tunnel: %w", TerminalEmoji("❌ "), err)
 	}
-	return fmt.Errorf("❌ Failed to create tunnel: unknown error")
+	return fmt.Errorf("%sFailed to create tunnel: %w", TerminalEmoji("❌ "), errUnknownTunnelCreation)
 }
 
 // serverAnswered reports whether err carries an HTTP status. The server was
@@ -58,13 +64,17 @@ func accountRequiredTunnelError(protocol, target, serverURL string) error {
 	label := strings.ToUpper(canonical)
 	port := tunnelTargetPort(target)
 	loginURL := configuredLoginURL(serverURL)
+	var originFlag string
+	if origin, err := serverorigin.Parse(serverURL); err == nil {
+		originFlag = ` --server="` + origin + `"`
+	}
 	return fmt.Errorf(
 		"%s tunnels require a signed-in account. A Free account is sufficient. "+
 			"Sign in with -login and -pass-stdin, then run this command again. "+
 			"Anonymous mode is available for HTTP/HTTPS only.\n"+
-			"   Example: fortunnels %s %s -login YOUR_LOGIN -pass-stdin\n"+
+			"   Example: fortunnels %s %s -login YOUR_LOGIN -pass-stdin%s\n"+
 			"   Sign in or register: %s",
-		label, canonical, port, loginURL,
+		label, canonical, port, originFlag, loginURL,
 	)
 }
 
@@ -107,6 +117,14 @@ func configuredLoginURL(serverURL string) string {
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()
+}
+
+// TerminalEmoji returns a decorative emoji and its spacing on supported platforms.
+func TerminalEmoji(prefix string) string {
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	return prefix
 }
 
 // SanitizeTerminalText drops control characters (newlines, escape sequences,

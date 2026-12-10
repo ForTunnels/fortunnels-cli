@@ -11,12 +11,13 @@ import (
 	"time"
 
 	"github.com/fortunnels/client/internal/config"
+	"github.com/fortunnels/client/internal/support"
 )
 
 const (
-	quicDescription = "\n📡 UDP over QUIC: listening on %s and forwarding to %s via QUIC datagrams ...\n"
-	dtlsDescription = "\n📡 UDP over DTLS: listening on %s and forwarding to %s via DTLS ...\n"
-	wsDescription   = "\n📡 UDP mode: listening on %s and forwarding to %s over WS→smux (preface proto=udp) ...\n"
+	quicDescription = "\n%sUDP over QUIC: listening on %s and forwarding to %s via QUIC datagrams ...\n"
+	dtlsDescription = "\n%sUDP over DTLS: listening on %s and forwarding to %s via DTLS ...\n"
+	wsDescription   = "\n%sUDP mode: listening on %s and forwarding to %s over WS→smux (preface proto=udp) ...\n"
 )
 
 // Strategy encapsulates a UDP data-plane mode.
@@ -58,8 +59,8 @@ func NewStrategy(
 		strategy = secureUDPStrategy(kind, serverURL, tunnelID, authToken, dst, listen, runtime)
 	default:
 		strategy = contextStrategy(
-			fmt.Sprintf(wsDescription, listen, dst),
-			"🔌 UDP tunnel running. Press Ctrl+C to stop.",
+			fmt.Sprintf(wsDescription, support.TerminalEmoji("📡 "), listen, dst),
+			support.TerminalEmoji("🔌 ")+"UDP tunnel running. Press Ctrl+C to stop.",
 			"udp mode error",
 			func(ctx context.Context) error {
 				return StartDataPlaneUDPContext(ctx, serverURL, tunnelID, dst, listen, runtime, enc, authToken)
@@ -129,19 +130,19 @@ func secureUDPStrategy(
 	runtime config.RuntimeSettings,
 ) Strategy {
 	description := quicDescription
-	running := "🔌 UDP QUIC tunnel running. Press Ctrl+C to stop."
+	running := support.TerminalEmoji("🔌 ") + "UDP QUIC tunnel running. Press Ctrl+C to stop."
 	errLabel := "udp quic mode error"
 	port := runtime.QUICPortString()
 	start := startQUICDataPlaneUDPContext
 	if kind == "dtls" {
 		description = dtlsDescription
-		running = "🔌 UDP DTLS tunnel running. Press Ctrl+C to stop."
+		running = support.TerminalEmoji("🔌 ") + "UDP DTLS tunnel running. Press Ctrl+C to stop."
 		errLabel = "udp dtls mode error"
 		port = runtime.DTLSPortString()
 		start = startDTLSDataPlaneUDPContext
 	}
 	return contextStrategy(
-		fmt.Sprintf(description, listen, dst),
+		fmt.Sprintf(description, support.TerminalEmoji("📡 "), listen, dst),
 		running,
 		errLabel,
 		func(ctx context.Context) error {

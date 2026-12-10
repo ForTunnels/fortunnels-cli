@@ -118,8 +118,8 @@ func TestParseConfig_ValidationFailureReturnsExitCode2(t *testing.T) {
 	if got := exitCodeFor(err); got != 2 {
 		t.Fatalf("exitCodeFor() = %d, want 2", got)
 	}
-	if !strings.HasPrefix(err.Error(), "❌ ") {
-		t.Fatalf("validation error = %q, want the existing error marker", err)
+	if got, want := err.Error(), support.TerminalEmoji("❌ ")+errors.Unwrap(codeErr.err).Error(); got != want {
+		t.Fatalf("validation error = %q, want %q", got, want)
 	}
 }
 

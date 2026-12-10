@@ -5,8 +5,8 @@ package config
 
 import (
 	"errors"
+	"flag"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/fortunnels/client/internal/support"
@@ -21,27 +21,19 @@ type secretFlagSet struct {
 	dpAuthSecret bool
 }
 
-func detectFlagOverrides() (localProvided, protocolProvided bool, secrets secretFlagSet) {
-	flagProvided := func(name string) bool {
-		for _, a := range os.Args[1:] {
-			if a == "-"+name ||
-				a == "--"+name ||
-				strings.HasPrefix(a, "-"+name+"=") ||
-				strings.HasPrefix(a, "--"+name+"=") {
-				return true
-			}
-		}
-		return false
-	}
+func detectFlagOverrides(fs *flag.FlagSet) (localProvided, protocolProvided bool, secrets secretFlagSet) {
+	provided := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) { provided[f.Name] = true })
+
 	secrets = secretFlagSet{
-		login:        flagProvided("login"),
-		token:        flagProvided("token"),
-		password:     flagProvided("pass"),
-		psk:          flagProvided("psk"),
-		dpAuthToken:  flagProvided("dp-auth-token"),
-		dpAuthSecret: flagProvided("dp-auth-secret"),
+		login:        provided["login"],
+		token:        provided["token"],
+		password:     provided["pass"],
+		psk:          provided["psk"],
+		dpAuthToken:  provided["dp-auth-token"],
+		dpAuthSecret: provided["dp-auth-secret"],
 	}
-	return flagProvided("local"), flagProvided("protocol"), secrets
+	return provided["local"], provided["protocol"], secrets
 }
 
 type secretSource struct {
@@ -50,9 +42,10 @@ type secretSource struct {
 	file      *string
 	fromStdin *bool
 	envVar    string
+	ambient   bool
 }
 
-func applySecretSources(cfg *Config) error {
+func applySecretSources(cfg *Config, restrictAmbient bool) error {
 	sources := []secretSource{
 		{
 			label:     "token",
@@ -99,6 +92,9 @@ func applySecretSources(cfg *Config) error {
 			return err
 		}
 	}
+	if restrictAmbient {
+		return rejectAmbientSecrets(cfg, sources)
+	}
 	return nil
 }
 
@@ -141,5 +137,24 @@ func applySecretSource(source *secretSource) error {
 		return nil
 	}
 	*source.value = support.GetEnvTrimmed(source.envVar)
+	source.ambient = *source.value != ""
+	return nil
+}
+
+func rejectAmbientSecrets(cfg *Config, sources []secretSource) error {
+	loginSelected := strings.TrimSpace(cfg.Login) != "" && strings.TrimSpace(cfg.Password) != "" &&
+		!(cfg.TokenFlagProvided && strings.TrimSpace(cfg.Token) != "")
+	selected := map[string]bool{
+		"token":          !loginSelected,
+		"pass":           loginSelected,
+		"psk":            cfg.Encrypt,
+		"dp-auth-token":  true,
+		"dp-auth-secret": strings.TrimSpace(cfg.DPAuthToken) == "",
+	}
+	for _, source := range sources {
+		if source.ambient && selected[source.label] {
+			return fmt.Errorf("%w: repeat --server or use an explicit secret source instead of %s", errAmbientServerCredential, source.envVar)
+		}
+	}
 	return nil
 }

@@ -36,12 +36,14 @@ func SetDefaultServerURL(value string) {
 
 // Config aggregates all CLI options after parsing.
 type Config struct {
-	Login     string
-	Password  string
-	Token     string
-	ServerURL string
+	Login                 string
+	Password              string
+	Token                 string
+	ServerURL             string
+	RuntimeServerSelected bool
 	TunnelSelection
 	EncryptionFlags
+	DataPlaneCredentialFlags
 	DataPlane             string
 	UserID                string
 	BackoffInitial        time.Duration
@@ -70,10 +72,14 @@ type Config struct {
 	DTLSPort              int
 	TransportCAPath       string
 
-	LoginFlagProvided        bool
-	TokenFlagProvided        bool
-	TokenFromConfigFile      bool
-	PasswordFlagProvided     bool
+	LoginFlagProvided    bool
+	TokenFlagProvided    bool
+	TokenFromConfigFile  bool
+	PasswordFlagProvided bool
+}
+
+// DataPlaneCredentialFlags records whether data-plane credentials came from invocation flags.
+type DataPlaneCredentialFlags struct {
 	DPAuthTokenFlagProvided  bool
 	DPAuthSecretFlagProvided bool
 }
@@ -169,6 +175,8 @@ func Parse() (*Config, error) {
 	fs.StringVar(&cfg.TokenFile, "token-file", cfg.TokenFile, "Read bearer token from file")
 	fs.BoolVar(&cfg.PasswordFromStdin, "pass-stdin", cfg.PasswordFromStdin, "Read password from stdin")
 	fs.BoolVar(&cfg.TokenFromStdin, "token-stdin", cfg.TokenFromStdin, "Read bearer token from stdin")
+	var server string
+	fs.StringVar(&server, "server", "", "ForTunnels server origin (HTTP or HTTPS)")
 	registerTunnelFlags(fs, &cfg.TunnelSelection)
 	fs.StringVar(&cfg.DataPlane, "dp", cfg.DataPlane, "Data-plane transport (ws|quic|dtls)")
 	fs.StringVar(&cfg.UserID, "user", cfg.UserID, "User ID")
@@ -200,7 +208,7 @@ func Parse() (*Config, error) {
 	// Secrets given as flags stay visible in the process list and shell
 	// history; rewriting os.Args would not change what the OS shows, so
 	// Validate warns about them instead (warnOnSensitiveFlagUsage).
-	localProvided, protocolProvided, secretFlags := detectFlagOverrides()
+	localProvided, protocolProvided, secretFlags := detectFlagOverrides(fs)
 	cfg.LoginFlagProvided = secretFlags.login
 	cfg.TokenFlagProvided = secretFlags.token
 	cfg.PasswordFlagProvided = secretFlags.password
@@ -230,14 +238,13 @@ func Parse() (*Config, error) {
 		cfg.WatchInterval = time.Second
 	}
 
-	if err := applySecretSources(cfg); err != nil {
+	if err := applyServerSelection(cfg, fs, server); err != nil {
 		return nil, err
 	}
 	applyTransportPortEnv(cfg)
 	if cfg.TransportCAPath == "" {
 		cfg.TransportCAPath = support.GetEnvTrimmed("FORTUNNELS_TRANSPORT_CA")
 	}
-	applyConfigFileAuthtoken(cfg)
 
 	cfg.Protocol = strings.ToLower(strings.TrimSpace(cfg.Protocol))
 	cfg.DataPlane = strings.ToLower(strings.TrimSpace(cfg.DataPlane))
@@ -396,19 +403,19 @@ func applyTransportPortEnv(cfg *Config) {
 	}
 }
 
-func applyConfigFileAuthtoken(cfg *Config) {
-	if cfg == nil || strings.TrimSpace(cfg.Token) != "" {
+func applyConfigFileAuthtoken(cfg *Config, fileCfg *FileConfig) {
+	if cfg == nil || fileCfg == nil || strings.TrimSpace(cfg.Token) != "" {
 		return
 	}
 	if strings.TrimSpace(cfg.Login) != "" {
 		if strings.TrimSpace(cfg.Password) != "" && !cfg.TokenFlagProvided {
-			if tok := AuthtokenFromFile(); tok != "" {
-				fmt.Fprintf(os.Stderr, "⚠️  fortunnels.yml authtoken ignored; using --login credentials\n")
+			if tok := strings.TrimSpace(fileCfg.Agent.Authtoken); tok != "" {
+				fmt.Fprintf(os.Stderr, "%sfortunnels.yml authtoken ignored; using --login credentials\n", support.TerminalEmoji("⚠️  "))
 			}
 		}
 		return
 	}
-	if tok := AuthtokenFromFile(); tok != "" {
+	if tok := strings.TrimSpace(fileCfg.Agent.Authtoken); tok != "" {
 		cfg.Token = tok
 		cfg.TokenFromConfigFile = true
 	}

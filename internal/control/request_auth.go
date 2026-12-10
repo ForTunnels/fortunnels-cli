@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/fortunnels/client/internal/serverorigin"
 )
 
 // requestAuth carries the account credentials that authenticate control-plane
@@ -18,8 +20,8 @@ type requestAuth struct {
 	csrf   string
 }
 
-// do sends req with the bearer and CSRF headers that are set. A nil client
-// falls back to one with a 10-second timeout.
+// do sends req with the bearer and CSRF headers that are set. Clients without
+// a timeout use a bounded 10-second default.
 func (a requestAuth) do(req *http.Request) (*http.Response, error) {
 	if b := strings.TrimSpace(a.bearer); b != "" {
 		req.Header.Set("Authorization", "Bearer "+b)
@@ -31,5 +33,11 @@ func (a requestAuth) do(req *http.Request) (*http.Response, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
-	return client.Do(req)
+	if client.Timeout <= 0 {
+		bounded := *client
+		bounded.Timeout = 10 * time.Second
+		client = &bounded
+	}
+	resp, err := client.Do(req)
+	return resp, serverorigin.RedactRedirectError(err, client.CheckRedirect != nil)
 }

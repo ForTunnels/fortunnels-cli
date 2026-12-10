@@ -33,7 +33,7 @@ func runWebhookMockCreate(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: fortunnels webhook mock create --endpoint <id> [flags]")
 		return exitError
 	}
-	client, err := common.client()
+	client, err := common.client(fs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return exitError
@@ -70,7 +70,7 @@ func runWebhookMockUpdate(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: fortunnels webhook mock update --endpoint <id> --rule <id> [flags]")
 		return exitError
 	}
-	client, err := common.client()
+	client, err := common.client(fs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return exitError
@@ -166,7 +166,7 @@ func runWebhookMockDelete(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: fortunnels webhook mock delete --endpoint <id> --rule <id>")
 		return exitError
 	}
-	client, err := common.client()
+	client, err := common.client(fs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return exitError
