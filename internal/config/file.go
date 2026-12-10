@@ -23,8 +23,7 @@ const (
 	goosWindows           = "windows"
 )
 
-// FileConfig is the on-disk fortunnels.yml schema (version 3). Keys this client
-// does not model are kept in Extra so that rewriting the token preserves them.
+// FileConfig is the on-disk fortunnels.yml schema (version 3).
 type FileConfig struct {
 	Version int                  `yaml:"version"`
 	Agent   AgentConfig          `yaml:"agent"`
@@ -34,6 +33,7 @@ type FileConfig struct {
 // AgentConfig is the agent section of fortunnels.yml.
 type AgentConfig struct {
 	Authtoken string               `yaml:"authtoken"`
+	ServerURL yaml.Node            `yaml:"server_url,omitempty"`
 	Extra     map[string]yaml.Node `yaml:",inline"`
 }
 
@@ -63,16 +63,11 @@ func userConfigBaseDir() (string, error) {
 
 // LoadFileConfig reads and parses fortunnels.yml at path.
 func LoadFileConfig(path string) (*FileConfig, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var fc FileConfig
-	if err := yaml.Unmarshal(data, &fc); err != nil {
-		return nil, fmt.Errorf("parse config: %w", err)
-	}
-	return &fc, nil
+	fc, _, err := readFileConfig(path, false)
+	return fc, err
 }
+
+var errParseFileConfig = errors.New("could not parse fortunnels.yml")
 
 // ValidateFileConfig checks schema requirements for ngrok-style config check.
 func ValidateFileConfig(c *FileConfig) error {
@@ -82,7 +77,11 @@ func ValidateFileConfig(c *FileConfig) error {
 	if c.Version != fileConfigVersion {
 		return fmt.Errorf("%s (got %d)", errMsgConfigVersion, c.Version)
 	}
-	if strings.TrimSpace(c.Agent.Authtoken) == "" {
+	origin, err := c.ServerOrigin()
+	if err != nil {
+		return err
+	}
+	if origin == "" && strings.TrimSpace(c.Agent.Authtoken) == "" {
 		return errors.New(errMsgConfigAuthtoken)
 	}
 	return nil
@@ -94,13 +93,17 @@ func SaveAuthtoken(path, token string) error {
 	if token == "" {
 		return errors.New("authtoken is empty")
 	}
-	if err := secureConfigDir(filepath.Dir(path)); err != nil {
+	fc, doc, err := readFileConfig(path, true)
+	if err != nil {
 		return err
 	}
-	fc := existingFileConfig(path)
-	fc.Version = fileConfigVersion
-	fc.Agent.Authtoken = token
-	out, err := yaml.Marshal(fc)
+	if _, originErr := fc.ServerOrigin(); originErr != nil {
+		return originErr
+	}
+	if dirErr := secureConfigDir(filepath.Dir(path)); dirErr != nil {
+		return dirErr
+	}
+	out, err := marshalConfigAuthtoken(doc, token)
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
@@ -113,16 +116,6 @@ func SaveAuthtoken(path, token string) error {
 		return fmt.Errorf("save config: %w", err)
 	}
 	return nil
-}
-
-// existingFileConfig loads the current file so a token update keeps the rest of
-// it. A missing or unparsable file yields an empty config.
-func existingFileConfig(path string) *FileConfig {
-	fc, err := LoadFileConfig(path)
-	if err != nil {
-		return &FileConfig{}
-	}
-	return fc
 }
 
 // secureConfigDir creates a missing config directory owner-only. An existing
@@ -169,4 +162,40 @@ func AuthtokenFromFile() string {
 		return ""
 	}
 	return strings.TrimSpace(fc.Agent.Authtoken)
+}
+
+// LoadRuntimeFileConfig reads the optional runtime configuration once.
+func LoadRuntimeFileConfig() (*FileConfig, error) {
+	// An explicit FORTUNNELS_CONFIG resolves without a user config directory.
+	// Without either path, there is no optional runtime profile to read.
+	path, err := DefaultConfigPath()
+	if path == "" {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	fc, _, err := readFileConfig(path, true)
+	return fc, err
+}
+
+func readFileConfig(path string, optional bool) (*FileConfig, *yaml.Node, error) {
+	data, err := os.ReadFile(path)
+	if optional && errors.Is(err, os.ErrNotExist) {
+		if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
+			return nil, nil, nil
+		}
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	doc, err := parseConfigDocument(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	var fc FileConfig
+	if err := doc.Decode(&fc); err != nil {
+		return nil, nil, errParseFileConfig
+	}
+	return &fc, doc, nil
 }

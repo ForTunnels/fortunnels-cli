@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/fortunnels/client/internal/serverorigin"
 	"github.com/fortunnels/client/internal/support"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
@@ -241,8 +242,8 @@ func DeleteTunnelWithClient(ctx context.Context, serverURL, tunnelID string, cli
 		req.Header.Set("X-CSRF-Token", strings.TrimSpace(csrf))
 	}
 	resp, err := hc.Do(req)
-	if err != nil {
-		log.Printf("[ERROR] cleanup failed tunnelID=%s: %v", tunnelID, err)
+	if requestErr := serverorigin.RedactRedirectError(err, hc.CheckRedirect != nil); requestErr != nil {
+		log.Printf("[ERROR] cleanup failed tunnelID=%s: %v", tunnelID, requestErr)
 		return
 	}
 	defer resp.Body.Close()
@@ -263,18 +264,18 @@ func PrintTunnelInfoWithOutput(out Output, serverURL string, tunnel *TunnelRespo
 	if out == nil {
 		out = StdOutput{}
 	}
-	out.Printf("✅ Tunnel created successfully!\n")
-	out.Printf("🔗 Public URL: %s\n", support.SanitizeTerminalText(rewriteIngressPublicURL(serverURL, tunnel.PublicURL)))
-	out.Printf("🆔 Tunnel ID: %s\n", support.SanitizeTerminalText(tunnel.ID))
-	out.Printf("📊 Status: %s\n", support.SanitizeTerminalText(tunnel.Status))
+	out.Printf("%sTunnel created successfully!\n", support.TerminalEmoji("✅ "))
+	out.Printf("%sPublic URL: %s\n", support.TerminalEmoji("🔗 "), support.SanitizeTerminalText(rewriteIngressPublicURL(serverURL, tunnel.PublicURL)))
+	out.Printf("%sTunnel ID: %s\n", support.TerminalEmoji("🆔 "), support.SanitizeTerminalText(tunnel.ID))
+	out.Printf("%sStatus: %s\n", support.TerminalEmoji("📊 "), support.SanitizeTerminalText(tunnel.Status))
 	if tunnel.IsGuest {
 		out.Printf(
-			"ℹ️ Гостевой туннель: срок жизни до %s%s.\n",
+			"%sГостевой туннель: срок жизни до %s%s.\n", support.TerminalEmoji("ℹ️ "),
 			tunnel.ExpiresAt.Local().Format("2006-01-02 15:04:05"),
 			guestTrafficLimitSuffix(tunnel.TrafficLimitBytes),
 		)
 		if signupURL := guestSignupHint(serverURL); signupURL != "" {
-			out.Printf("💡 Бесплатный аккаунт: дашборд, инспектор запросов, TCP/UDP-туннели и CLI-токен — %s\n", signupURL)
+			out.Printf("%sБесплатный аккаунт: дашборд, инспектор запросов, TCP/UDP-туннели и CLI-токен — %s\n", support.TerminalEmoji("💡 "), signupURL)
 		}
 	}
 }
@@ -327,5 +328,5 @@ func WarnGuestTunnelWithLogin(loginUsed bool, tunnel *TunnelResponse) {
 	if !loginUsed || tunnel == nil || !tunnel.IsGuest {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "⚠️  Tunnel created as guest; login credentials were not applied. Check fortunnels.yml authtoken or server auth.\n")
+	fmt.Fprintf(os.Stderr, "%sTunnel created as guest; login credentials were not applied. Check fortunnels.yml authtoken or server auth.\n", support.TerminalEmoji("⚠️  "))
 }

@@ -57,7 +57,8 @@ func newBackendStateReporter(protocol string, output io.Writer) BackendStateRepo
 			if !wasDown {
 				fmt.Fprintf(
 					output,
-					"⚠️  Backend unreachable for %s (%s) — tunnel remains active; %s. Start the backend on this target.%s\n",
+					"%sBackend unreachable for %s (%s) — tunnel remains active; %s. Start the backend on this target.%s\n",
+					support.TerminalEmoji("⚠️  "),
 					dst,
 					backendProtocolLabel(protocol),
 					backendRetryGuidance(protocol),
@@ -67,7 +68,7 @@ func newBackendStateReporter(protocol string, output io.Writer) BackendStateRepo
 			state[dst] = true
 		} else {
 			if wasDown {
-				fmt.Fprintf(output, "✅ Backend reachable for %s (%s); forwarding new traffic.\n", dst, backendProtocolLabel(protocol))
+				fmt.Fprintf(output, "%sBackend reachable for %s (%s); forwarding new traffic.\n", support.TerminalEmoji("✅ "), dst, backendProtocolLabel(protocol))
 			}
 			state[dst] = false
 		}

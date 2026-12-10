@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/fortunnels/client/internal/auth"
@@ -68,8 +69,8 @@ func main() {
 		os.Exit(runConfigCommand(os.Args[2:]))
 	}
 
-	if len(os.Args) > 1 && os.Args[1] == "webhook" {
-		os.Exit(runWebhookCommand(os.Args[2:]))
+	if args, ok := webhookInvocation(os.Args[1:]); ok {
+		os.Exit(runWebhookCommand(args))
 	}
 
 	cfg, err := parseConfig()
@@ -97,14 +98,14 @@ func writeWorkflowError(output io.Writer, err error) {
 func parseConfig() (*config.Config, error) {
 	config.SetDefaultServerURL(defaultServerURL)
 	cfg, err := config.Parse()
-	if config.IsTargetValidationError(err) {
-		return nil, &exitCodeError{code: 2, err: fmt.Errorf("❌ %w", err)}
+	if config.IsTargetValidationError(err) || config.IsServerSelectionError(err) {
+		return nil, &exitCodeError{code: 2, err: fmt.Errorf("%s%w", clierrors.TerminalEmoji("❌ "), err)}
 	}
 	if err != nil {
 		return nil, err
 	}
 	if err := config.Validate(cfg); err != nil {
-		return nil, &exitCodeError{code: 2, err: fmt.Errorf("❌ %w", err)}
+		return nil, &exitCodeError{code: 2, err: fmt.Errorf("%s%w", clierrors.TerminalEmoji("❌ "), err)}
 	}
 	if cfg.TunnelID != "" {
 		return cfg, nil
@@ -130,7 +131,7 @@ func runClientWorkflow(cfg *config.Config) error {
 
 	httpClient, bearer, csrf, err := auth.SetupAuthentication(cfg)
 	if err != nil {
-		return fmt.Errorf("❌ Authentication failed: %w", err)
+		return fmt.Errorf("%sAuthentication failed: %w", clierrors.TerminalEmoji("❌ "), err)
 	}
 
 	created, err := ctrl.CreateTunnelWithRetry(
@@ -138,19 +139,21 @@ func runClientWorkflow(cfg *config.Config) error {
 	)
 	if err != nil {
 		if authErr := auth.MapCreateTunnelAuthError(err, bearer, cfg.TokenFromConfigFile, cfg.Protocol); authErr != nil {
-			return fmt.Errorf("❌ Authentication failed: %w", authErr)
+			return fmt.Errorf("%sAuthentication failed: %w", clierrors.TerminalEmoji("❌ "), authErr)
 		}
 		return withReservationHint(clierrors.HandleTunnelCreationError(err, cfg.ServerURL, cfg.Protocol, cfg.TargetAddr))
 	}
 
 	tun := &created.TunnelResponse
+	guest := auth.TunnelLooksLikeGuest(auth.TunnelGuestSignals{IsGuest: tun.IsGuest, UserID: tun.UserID})
+	cleanup := createdTunnelCleanup(guest, func() {
+		ctrl.DeleteTunnelWithClient(context.Background(), cfg.ServerURL, tun.ID, httpClient, bearer, csrf)
+	})
 	if err := auth.CheckBearerNotRejectedAsGuest(bearer, cfg.TokenFromConfigFile, auth.TunnelGuestSignals{
-		IsGuest: tun.IsGuest,
-		UserID:  tun.UserID,
+		IsGuest: tun.IsGuest, UserID: tun.UserID,
 	}, cfg.Protocol); err != nil {
-		// Guest tunnel was created without valid auth; omit rejected bearer on cleanup.
-		ctrl.DeleteTunnelWithClient(context.Background(), cfg.ServerURL, tun.ID, httpClient, "", csrf)
-		return fmt.Errorf("❌ Authentication failed: %w", err)
+		cleanup()
+		return fmt.Errorf("%sAuthentication failed: %w", clierrors.TerminalEmoji("❌ "), err)
 	}
 
 	runtime := cfg.RuntimeSettings()
@@ -176,10 +179,10 @@ func runClientWorkflow(cfg *config.Config) error {
 			strings.ToLower(cfg.DataPlane), cfg.ServerURL, tun.ID, authToken,
 			cfg.UDPDst, cfg.UDPListen, runtime, enc, cfg.BackoffInitial, cfg.BackoffMax,
 		)
-		return handleUDPReverseMode(serveCtx, terminal, strategy, cfg.ServerURL, tun.ID, httpClient, bearer, csrf)
+		return handleUDPReverseMode(serveCtx, terminal, strategy, cleanup)
 	}
 	errCh := serveIncomingTunnel(serveCtx, terminal, cfg, incomingTunnel(cfg, tun, authToken))
-	return waitForDataPlaneServe(serveCtx, terminal, errCh, cfg.ServerURL, tun.ID, httpClient, bearer, csrf)
+	return waitForDataPlaneServe(serveCtx, terminal, errCh, cleanup)
 }
 
 // incomingTunnel describes the created tunnel for the expose-local serve loops,
@@ -222,48 +225,51 @@ func serveIncomingTunnel(ctx context.Context, terminal *ctrl.TerminalCoordinator
 		reporter := dp.NewBackendStateReporter(cfg.Protocol)
 		go func() { errCh <- dp.StartDataPlaneServeIncomingContext(ctx, incoming, runtime, reporter, onLifecycle) }()
 	}
-	fmt.Printf("💡 If the local %s backend is unavailable, the tunnel remains active; later incoming traffic retries it.\n", strings.ToUpper(cfg.Protocol))
-	fmt.Printf("\n🔌 Serving %s over data-plane. Press Ctrl+C to stop.\n", strings.ToUpper(cfg.Protocol))
+	fmt.Printf("%sIf the local %s backend is unavailable, the tunnel remains active; later incoming traffic retries it.\n", clierrors.TerminalEmoji("💡 "), strings.ToUpper(cfg.Protocol))
+	fmt.Printf("\n%sServing %s over data-plane. Press Ctrl+C to stop.\n", clierrors.TerminalEmoji("🔌 "), strings.ToUpper(cfg.Protocol))
 	return errCh
 }
 
-func handleUDPReverseMode(
-	ctx context.Context,
-	terminal *ctrl.TerminalCoordinator,
-	strategy dp.Strategy,
-	serverURL, tunnelID string,
-	httpClient *http.Client,
-	bearer, csrf string,
-) error {
-	errCh := make(chan error, 1)
-	fmt.Print(strategy.Description)
-	fmt.Println("\n🔌 Press Ctrl+C to stop.")
-	go func() {
-		errCh <- runUDPStrategyContext(ctx, strategy, serverURL, tunnelID, httpClient, bearer, csrf)
-	}()
-	return waitForProtocol(ctx, terminal, errCh, serveExit{onInterrupt: func() {
-		ctrl.DeleteTunnelWithClient(ctx, serverURL, tunnelID, httpClient, bearer, csrf)
-	}})
+// createdTunnelCleanup selects the local exit policy once from the create response.
+func createdTunnelCleanup(guest bool, deleteTunnel func()) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			if guest {
+				fmt.Println("Guest tunnel remains active until it expires.")
+				return
+			}
+			deleteTunnel()
+		})
+	}
 }
 
-func waitForDataPlaneServe(
-	ctx context.Context,
-	terminal *ctrl.TerminalCoordinator,
-	errCh <-chan error,
-	serverURL, tunnelID string,
-	httpClient *http.Client,
-	bearer, csrf string,
-) error {
-	deleteTunnel := func() { ctrl.DeleteTunnelWithClient(ctx, serverURL, tunnelID, httpClient, bearer, csrf) }
+func handleUDPReverseMode(ctx context.Context, terminal *ctrl.TerminalCoordinator, strategy dp.Strategy, cleanup func()) error {
+	errCh := make(chan error, 1)
+	fmt.Print(strategy.Description)
+	fmt.Println("\n" + clierrors.TerminalEmoji("🔌 ") + "Press Ctrl+C to stop.")
+	go func() { errCh <- runUDPStrategyContext(ctx, strategy) }()
+	return waitForProtocol(ctx, terminal, errCh, serveExit{
+		onError: func(err error) error {
+			if err != nil {
+				cleanup()
+			}
+			return err
+		},
+		onInterrupt: cleanup,
+	})
+}
+
+func waitForDataPlaneServe(ctx context.Context, terminal *ctrl.TerminalCoordinator, errCh <-chan error, cleanup func()) error {
 	return waitForProtocol(ctx, terminal, errCh, serveExit{
 		onError: func(err error) error {
 			if err == nil {
 				return nil
 			}
-			deleteTunnel()
-			return fmt.Errorf("❌ Data-plane serve stopped: %w", err)
+			cleanup()
+			return fmt.Errorf("%sData-plane serve stopped: %w", clierrors.TerminalEmoji("❌ "), err)
 		},
-		onInterrupt: deleteTunnel,
+		onInterrupt: cleanup,
 	})
 }
 
@@ -348,13 +354,12 @@ func ensureUDPHasTarget(cfg *config.Config) error {
 
 // --- UDP strategy helpers ----------------------------------------------------
 
-func runUDPStrategyContext(ctx context.Context, strategy dp.Strategy, serverURL, tunnelID string, httpClient *http.Client, bearer, csrf string) error {
+func runUDPStrategyContext(ctx context.Context, strategy dp.Strategy) error {
 	fmt.Println(strategy.RunningMessage)
 	if err := strategy.RunContext(ctx); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		ctrl.DeleteTunnelWithClient(ctx, serverURL, tunnelID, httpClient, bearer, csrf)
 		return fmt.Errorf("%s: %w", strategy.ErrLabel, err)
 	}
 	return nil

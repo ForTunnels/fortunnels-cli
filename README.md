@@ -47,6 +47,30 @@ Open the public HTTPS URL printed by the CLI. It forwards requests to `localhost
 
 Keep the token private. To keep it out of your shell history, run `fortunnels config add-authtoken --stdin` and paste it, or use `--file <path>`. For automation, pass it through `FORTUNNELS_TOKEN` or `-token-file` instead of putting it in the command.
 
+## Choose a server
+
+Use one capable binary with a server origin for each installation:
+
+```sh
+FORTUNNELS_CONFIG="$HOME/.config/fortunnels/server-a.yml" fortunnels --server https://server-a.example:8443 http 8000
+FORTUNNELS_CONFIG="$HOME/.config/fortunnels/server-b.yml" fortunnels --server https://server-b.example:8443 http 8000
+```
+
+Confirm each request in the intended server's tunnel list or request logs; the printed URL alone does not establish which server received it. Use separate config files and credentials for each installation and client capability. Older clients may ignore `server_url` while still reading the saved token; they need their existing build or fixture targeted at the intended server. This exercise does not certify every version pair.
+
+For persistent selection, put this in the selected `FORTUNNELS_CONFIG` file:
+
+```yaml
+version: 3
+agent:
+  server_url: https://server-a.example:8443
+  authtoken: YOUR_SERVER_A_CLI_TOKEN
+```
+
+`--server` wins over `agent.server_url`, then the compiled default applies (normally `https://fortunnels.ru`). The origin is a scheme, host and optional port, without a path. HTTPS uses system certificate trust; install a private CA there for control HTTP and WebSocket connections. `--transport-ca` supplies a CA only for QUIC/DTLS. Both HTTP and HTTPS server origins are supported. HTTP sends control traffic without TLS. `--server` selects the control server; `http 8000` selects the local target and `--url` selects a reserved public address.
+
+A saved token belongs to its profile's server (or the compiled default when the profile has no server). An override to another server requires explicit credentials or a separate matching profile. When only a non-default profile selects the server, ambient credential environment variables require explicit authorization by repeating `--server` or supplying credentials explicitly. Login credentials override a saved token. Webhook commands use their own API token and accept the same server flag as tunnels, for example `fortunnels --server https://server-a.example:8443 webhook events list --endpoint ID`. Without a flag, webhook commands check `FORTUNNELS_API_URL` before the shared profile. Existing scripts can still use `--api-url` by itself. With a non-default profile and no explicit destination, pass `--api-token` or repeat `--server` to use `FORTUNNELS_API_TOKEN`.
+
 ## Reserved addresses
 
 A reserved address is a public address that belongs to your account and outlives any single tunnel. Reserving needs a paid plan; the plan sets how many addresses you can hold. Reserve an HTTP address by renaming a tunnel's subdomain in the dashboard or by passing a free label to `--url`. Reserve a TCP or UDP port from a running tunnel with **Reserve address** on the Tunnels page; the server picks ports, you do not.

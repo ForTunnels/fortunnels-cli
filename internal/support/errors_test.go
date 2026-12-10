@@ -150,7 +150,7 @@ func TestHandleTunnelCreationError(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error")
 		}
-		want := "❌ Unable to connect to server: https://fortunnels.example\n   Make sure the server is running"
+		want := TerminalEmoji("❌ ") + "Unable to connect to server: https://fortunnels.example\n   Make sure the server is running"
 		if err.Error() != want {
 			t.Errorf("unexpected message: %v", err)
 		}

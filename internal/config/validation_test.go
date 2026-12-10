@@ -89,11 +89,11 @@ func TestValidateServerURL(t *testing.T) {
 		{"configured local admin http for tests", "http://admin.localhost:8080", false},
 		{"configured IPv6 localhost http for tests", "http://[::1]:8080", false},
 		{"configured docker service http for tests", "http://server:8080", false},
-		{"remote IPv6 http rejected", "http://[2001:db8::1]:8080", true},
+		{"configured LAN http", "http://192.168.0.120:8443", false},
+		{"configured remote IPv6 http", "http://[2001:db8::1]:8080", false},
 		{"missing protocol", "127.0.0.1:8080", true},
 		{"invalid url", "http://", true},
-		{"remote http rejected", "http://staging.fortunnels.ru", true},
-		{"local-looking remote http rejected", "http://admin.localhost.example.com", true},
+		{"configured remote http", "http://staging.fortunnels.ru", false},
 		{"unsupported scheme rejected", "ftp://fortunnels.ru", true},
 	}
 
@@ -192,29 +192,6 @@ func TestValidateKeepaliveIntervals(t *testing.T) {
 			require.Error(t, err)
 			require.Contains(t, err.Error(), tt.wantErr)
 		})
-	}
-}
-
-func TestIsLocalServerHost(t *testing.T) {
-	tests := map[string]bool{
-		"localhost":                        true,
-		"LOCALHOST":                        true,
-		"localhost.":                       true,
-		"fortunnels.localhost":             true,
-		"admin.fortunnels.localhost":       true,
-		"127.0.0.1":                        true,
-		"::1":                              true,
-		"server":                           true,
-		"postgres":                         true,
-		"staging.fortunnels.ru":            false,
-		"fortunnels.localhost.example.com": false,
-		"127.0.0.2":                        false,
-		"2001:db8::1":                      false,
-		"fe80::1%eth0":                     false,
-		"10.0.0.5":                         false,
-	}
-	for host, want := range tests {
-		require.Equal(t, want, isLocalServerHost(host), "isLocalServerHost(%q)", host)
 	}
 }
 

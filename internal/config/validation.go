@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/fortunnels/client/internal/serverorigin"
 	"github.com/fortunnels/client/internal/support"
 )
 
@@ -142,43 +143,41 @@ func validateProtocolFlag(protocol string) error {
 	}
 }
 
-// ValidateServerURL accepts an https URL, or an http URL whose host is local.
-// Anything else would send credentials in cleartext.
-func ValidateServerURL(serverURL string) error {
-	u, err := url.Parse(serverURL)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return fmt.Errorf("invalid configured server URL")
-	}
+var (
+	errInvalidServerURL  = errors.New("invalid configured server URL")
+	errServerURLScheme   = errors.New("use http:// or https://")
+	errInsecureServerURL = errors.New("insecure HTTP configured server URL is only allowed for local development")
+)
 
-	switch strings.ToLower(u.Scheme) {
-	case "https":
-		return nil
-	case "http":
-		if isLocalServerHost(u.Hostname()) {
-			return nil
-		}
-		return fmt.Errorf("insecure HTTP configured server URL is only allowed for local development")
-	default:
-		return fmt.Errorf("unsupported configured server URL scheme %q; use https://", u.Scheme)
-	}
+// ValidateServerURL requires an HTTP or HTTPS URL with a host.
+func ValidateServerURL(serverURL string) error {
+	_, err := parseServerURL(serverURL)
+	return err
 }
 
-func isLocalServerHost(host string) bool {
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	switch host {
-	case "localhost", "127.0.0.1", "::1":
-		return true
+// ValidateHTTPSOrLocalHTTPURL validates legacy endpoints that require TLS for remote hosts.
+func ValidateHTTPSOrLocalHTTPURL(serverURL string) error {
+	u, err := parseServerURL(serverURL)
+	if err != nil {
+		return err
+	}
+	if u.Scheme == "http" && !serverorigin.IsLocalHost(u.Hostname()) {
+		return errInsecureServerURL
+	}
+	return nil
+}
+
+func parseServerURL(serverURL string) (*url.URL, error) {
+	u, err := url.Parse(serverURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return nil, errInvalidServerURL
+	}
+
+	switch u.Scheme {
+	case "https", "http":
+		return u, nil
 	default:
-		if strings.HasSuffix(host, ".localhost") {
-			return true
-		}
-		// An IPv6 literal has no dots either; among IP addresses only the two
-		// loopback literals above are local.
-		if _, err := netip.ParseAddr(host); err == nil {
-			return false
-		}
-		// Docker Compose and other local test stacks use single-label service names.
-		return !strings.Contains(host, ".")
+		return nil, fmt.Errorf("unsupported configured server URL scheme %q; %w", u.Scheme, errServerURLScheme)
 	}
 }
 
@@ -260,8 +259,8 @@ func warnOnSensitiveFlagUsage(cfg *Config) {
 	}
 	for _, entry := range entries {
 		if entry.used && strings.TrimSpace(entry.value) != "" {
-			fmt.Fprintf(os.Stderr, "⚠️  %s was provided via CLI and is visible to other local users in process listings "+
-				"and shell history while the client runs; use %s-file or %s-stdin instead\n", entry.label, entry.label, entry.label)
+			fmt.Fprintf(os.Stderr, "%s%s was provided via CLI and is visible to other local users in process listings "+
+				"and shell history while the client runs; use %s-file or %s-stdin instead\n", support.TerminalEmoji("⚠️  "), entry.label, entry.label, entry.label)
 		}
 	}
 }

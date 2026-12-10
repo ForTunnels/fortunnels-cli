@@ -79,8 +79,9 @@ func serveInboxAttachment(ctx context.Context, client ctrl.InboxAttachmentClient
 		}
 		return err
 	}
-	out.Printf("✅ Webhook inbox attached successfully!\n🔗 Public URL: %s\n🆔 Tunnel ID: %s\n",
-		support.SanitizeTerminalText(attachment.publicURL), watch.id)
+	out.Printf("%sWebhook inbox attached successfully!\n%sPublic URL: %s\n%sTunnel ID: %s\n",
+		support.TerminalEmoji("✅ "), support.TerminalEmoji("🔗 "), support.SanitizeTerminalText(attachment.publicURL),
+		support.TerminalEmoji("🆔 "), watch.id)
 	cfg.Protocol, cfg.TargetAddr = attachment.protocol, attachment.target
 	incoming.Manager, incoming.Target = manager, cfg.TargetAddr
 	watchTunnel(serveCtx, terminal, watch)

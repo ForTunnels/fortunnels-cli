@@ -18,7 +18,7 @@ func TestApplyConfigFileAuthtoken(t *testing.T) {
 	t.Setenv("FORTUNNELS_CONFIG", path)
 
 	cfg := &Config{}
-	applyConfigFileAuthtoken(cfg)
+	applyConfigFileAuthtoken(cfg, loadRuntimeConfigForTest(t))
 	require.Equal(t, "ft_from_config_file", cfg.Token)
 }
 
@@ -29,7 +29,7 @@ func TestApplyConfigFileAuthtokenSkippedWhenLoginSet(t *testing.T) {
 	t.Setenv("FORTUNNELS_CONFIG", path)
 
 	cfg := &Config{Login: "alice", Password: "secret"}
-	applyConfigFileAuthtoken(cfg)
+	applyConfigFileAuthtoken(cfg, loadRuntimeConfigForTest(t))
 	require.Empty(t, cfg.Token)
 	require.False(t, cfg.TokenFromConfigFile)
 }
@@ -47,7 +47,7 @@ func TestApplyConfigFileAuthtokenSkippedWhenLoginSetWarns(t *testing.T) {
 	os.Stderr = stderrFile
 
 	cfg := &Config{Login: "alice", Password: "secret"}
-	applyConfigFileAuthtoken(cfg)
+	applyConfigFileAuthtoken(cfg, loadRuntimeConfigForTest(t))
 	_ = stderrFile.Close()
 	os.Stderr = origStderr
 
@@ -63,7 +63,7 @@ func TestApplyConfigFileAuthtokenSkippedWhenTokenSet(t *testing.T) {
 	t.Setenv("FORTUNNELS_CONFIG", path)
 
 	cfg := &Config{Token: "ft_from_flag"}
-	applyConfigFileAuthtoken(cfg)
+	applyConfigFileAuthtoken(cfg, loadRuntimeConfigForTest(t))
 	require.Equal(t, "ft_from_flag", cfg.Token)
 }
 
@@ -74,7 +74,35 @@ func TestApplyConfigFileAuthtokenSetsFromConfigFileFlag(t *testing.T) {
 	t.Setenv("FORTUNNELS_CONFIG", path)
 
 	cfg := &Config{}
-	applyConfigFileAuthtoken(cfg)
+	applyConfigFileAuthtoken(cfg, loadRuntimeConfigForTest(t))
 	require.Equal(t, "ft_from_config_file", cfg.Token)
 	require.True(t, cfg.TokenFromConfigFile)
+}
+
+func TestApplyConfigFileAuthtokenUsesSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fortunnels.yml")
+	require.NoError(t, SaveAuthtoken(path, "original"))
+	t.Setenv("FORTUNNELS_CONFIG", path)
+	snapshot := loadRuntimeConfigForTest(t)
+	require.NotNil(t, snapshot)
+	require.NoError(t, SaveAuthtoken(path, "changed"))
+	cfg := &Config{}
+	applyConfigFileAuthtoken(cfg, snapshot)
+	require.Equal(t, "original", cfg.Token)
+	require.True(t, cfg.TokenFromConfigFile)
+}
+
+func TestApplyConfigFileAuthtokenMissingSnapshot(t *testing.T) {
+	t.Setenv("FORTUNNELS_CONFIG", filepath.Join(t.TempDir(), "missing.yml"))
+	cfg := &Config{}
+	applyConfigFileAuthtoken(cfg, loadRuntimeConfigForTest(t))
+	require.Empty(t, cfg.Token)
+	require.False(t, cfg.TokenFromConfigFile)
+}
+
+func loadRuntimeConfigForTest(t *testing.T) *FileConfig {
+	t.Helper()
+	cfg, err := LoadRuntimeFileConfig()
+	require.NoError(t, err)
+	return cfg
 }

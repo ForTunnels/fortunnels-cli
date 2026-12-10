@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fortunnels/client/internal/serverorigin"
 	"github.com/fortunnels/client/internal/support"
 )
 
@@ -43,6 +44,14 @@ func NewWebhookClient(baseURL, token string) *Client {
 		token:   strings.TrimSpace(token),
 		http:    &http.Client{Timeout: 35 * time.Second},
 	}
+}
+
+// NewOriginWebhookClient uses the selected server origin for every request,
+// including redirects.
+func NewOriginWebhookClient(origin, token string) *Client {
+	client := NewWebhookClient(origin, token)
+	client.http.CheckRedirect = serverorigin.CheckRedirect
+	return client
 }
 
 // Error is a stable machine error from the API. Status >= 500 or 0 means an
@@ -213,10 +222,13 @@ func (c *Client) doJSON(ctx context.Context, call *jsonCall) error {
 		return err
 	}
 	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("request failed: %w", err)
+	if requestErr := serverorigin.RedactRedirectError(err, c.http.CheckRedirect != nil); requestErr != nil {
+		return fmt.Errorf("request failed: %w", requestErr)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return &Error{Status: resp.StatusCode}
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return fmt.Errorf("read response: %w", err)

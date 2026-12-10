@@ -9,10 +9,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/fortunnels/client/internal/config"
 	"github.com/fortunnels/client/internal/support"
 	"github.com/fortunnels/client/internal/webhookapi"
 )
@@ -33,6 +33,39 @@ const envAPIURL = "FORTUNNELS_API_URL"
 
 // maxServerWaitMS is the server-side wait ceiling; longer CLI waits retry.
 const maxServerWaitMS = 30000
+
+// webhookInvocation carries a leading --server to the webhook command's flag parser.
+func webhookInvocation(args []string) ([]string, bool) {
+	if len(args) == 0 {
+		return nil, false
+	}
+	if args[0] == "webhook" {
+		return args[1:], true
+	}
+	name, value, inline := strings.Cut(args[0], "=")
+	if name != "--server" && name != "-server" {
+		return nil, false
+	}
+	if !inline && len(args) > 1 {
+		value = args[1]
+		args = args[1:]
+	}
+	if len(args) < 2 || args[1] != "webhook" {
+		return nil, false
+	}
+	return withWebhookServer(args[2:], value), true
+}
+
+func withWebhookServer(command []string, value string) []string {
+	flagIndex := 1
+	if len(command) > 0 && (command[0] == "events" || command[0] == "mock") {
+		flagIndex = 2
+	}
+	if len(command) < flagIndex {
+		return command
+	}
+	return slices.Concat(command[:flagIndex], []string{"--server=" + value}, command[flagIndex:])
+}
 
 // runWebhookCommand dispatches the fortunnels webhook subcommands.
 func runWebhookCommand(args []string) int {
@@ -64,7 +97,7 @@ func runWebhookCommand(args []string) int {
 }
 
 func printWebhookUsage(w *os.File) {
-	fmt.Fprintln(w, `usage: fortunnels webhook <command> [flags]
+	fmt.Fprintln(w, `usage: fortunnels [--server URL] webhook <command> [flags]
 
 Send test webhook events, wait for and assert on captured events, clear test
 data, and manage mock rules via a scoped API token.
@@ -77,44 +110,14 @@ Commands:
   clear       Delete (or dry-run count) test-generated events
   mock        Manage Stage 7 mock rules (list|create|update|delete)
 
-Token sources: --api-token flag or FORTUNNELS_API_TOKEN. The token is never
-printed. Exit codes: 0 success/match, 1 wait/assert timeout, 2 API/transport
-error.
+Use --server before webhook or after the subcommand. Without a server flag,
+selection falls back to FORTUNNELS_API_URL, agent.server_url, then the hosted API.
+Use --api-token or repeat --server for an alternate profile destination that
+would otherwise use FORTUNNELS_API_TOKEN.
+
+Exit codes: 0 success/match, 1 wait/assert timeout, 2 API/transport error.
 
 Run 'fortunnels webhook <command> --help' for command flags.`)
-}
-
-// webhookFlags holds the shared API connection flags.
-type webhookFlags struct {
-	apiToken string
-	apiURL   string
-}
-
-func (f *webhookFlags) register(fs *flag.FlagSet) {
-	fs.StringVar(&f.apiToken, "api-token", "", "webhook-test API token (or "+envWebhookToken+")")
-	fs.StringVar(&f.apiURL, "api-url", os.Getenv(envAPIURL), "API base URL (default "+webhookapi.DefaultBaseURL+")")
-}
-
-func (f *webhookFlags) client() (*webhookapi.Client, error) {
-	baseURL := strings.TrimRight(strings.TrimSpace(f.apiURL), "/")
-	if baseURL == "" {
-		baseURL = webhookapi.DefaultBaseURL
-	}
-	// The bearer token goes to this URL, so it gets the same scheme check as
-	// the tunnel server URL: https, or http only for a local host.
-	if err := config.ValidateServerURL(baseURL); err != nil {
-		return nil, fmt.Errorf("invalid API URL (--api-url or %s): %w", envAPIURL, err)
-	}
-	token := f.apiToken
-	if strings.TrimSpace(token) != "" {
-		fmt.Fprintf(os.Stderr, "⚠️  --api-token was provided via CLI and is visible to other local users in process listings and shell history; prefer %s\n", envWebhookToken)
-	} else {
-		token = os.Getenv(envWebhookToken)
-	}
-	if strings.TrimSpace(token) == "" {
-		return nil, fmt.Errorf("no API token: pass --api-token or set %s", envWebhookToken)
-	}
-	return webhookapi.NewWebhookClient(baseURL, token), nil
 }
 
 // terminalSafe strips control characters from a server-supplied value before
@@ -126,10 +129,10 @@ func terminalSafe(value string) string {
 
 func webhookErrorExit(what string, err error) int {
 	if webhookapi.IsAuth(err) {
-		fmt.Fprintf(os.Stderr, "❌ %s: %v\n", what, err)
+		fmt.Fprintf(os.Stderr, "%s%s: %v\n", support.TerminalEmoji("❌ "), what, err)
 		return exitError
 	}
-	fmt.Fprintf(os.Stderr, "❌ %s: %v\n", what, err)
+	fmt.Fprintf(os.Stderr, "%s%s: %v\n", support.TerminalEmoji("❌ "), what, err)
 	return exitError
 }
 
@@ -157,7 +160,7 @@ func runWebhookSend(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: fortunnels webhook send --endpoint <id> [flags]")
 		return exitError
 	}
-	client, err := common.client()
+	client, err := common.client(fs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return exitError
@@ -215,7 +218,7 @@ func runWebhookEvents(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: fortunnels webhook events list --endpoint <id>")
 		return exitError
 	}
-	client, err := common.client()
+	client, err := common.client(fs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return exitError
@@ -279,7 +282,7 @@ func runWebhookWaitOrAssert(args []string, assert bool) int {
 		return exitError
 	}
 
-	client, err := common.client()
+	client, err := common.client(fs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return exitError
@@ -404,7 +407,7 @@ func runWebhookClear(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: fortunnels webhook clear --endpoint <id> [--run-id ...] [--dry-run]")
 		return exitError
 	}
-	client, err := common.client()
+	client, err := common.client(fs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return exitError
@@ -459,7 +462,7 @@ func runWebhookMockList(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: fortunnels webhook mock list --endpoint <id>")
 		return exitError
 	}
-	client, err := common.client()
+	client, err := common.client(fs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return exitError

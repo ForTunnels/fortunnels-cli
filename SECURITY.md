@@ -4,7 +4,7 @@
 
 **Please do not open public GitHub issues for security vulnerabilities.**
 
-Instead, email [fortunnels@yandex.ru](mailto:fortunnels@yandex.ru) with details of the issue.
+Instead, email [support@fortunnels.ru](mailto:support@fortunnels.ru) with details of the issue.
 
 ### What to include
 
@@ -26,7 +26,7 @@ Instead, email [fortunnels@yandex.ru](mailto:fortunnels@yandex.ru) with details 
 
 ### Encryption
 
-- The standard endpoint uses HTTPS and secure WebSockets. Development builds can use a local HTTP endpoint.
+- The standard endpoint uses HTTPS and secure WebSockets. A configured HTTP endpoint uses an unencrypted control connection.
 - `--encrypt` enables PSK-based XChaCha20-Poly1305 stream encryption. With an upgraded encrypting server, negotiated v2 authenticates each frame's stream, direction, and position. This protects against observers and active relays on the CLI-to-server connection that lack the PSK.
 - The ForTunnels server decrypts and forwards the payload. For payload secrecy from the relay, use application-layer end-to-end encryption such as TLS carried inside a TCP tunnel.
 - Compatibility mode supports published v1 peers. Enable `--encrypt-require-v2` on the client and `tunnel.encryption_require_v2` on the encrypting server after all peers support v2.

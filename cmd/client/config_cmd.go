@@ -40,20 +40,20 @@ func runConfigAddAuthtoken(args []string) int {
 	}
 	token, err := source.read()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s%v\n", support.TerminalEmoji("❌ "), err)
 		return 1
 	}
 	path, err := config.DefaultConfigPath()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s%v\n", support.TerminalEmoji("❌ "), err)
 		return 1
 	}
 	if err := config.SaveAuthtoken(path, token); err != nil {
-		fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s%v\n", support.TerminalEmoji("❌ "), err)
 		return 1
 	}
 	if source.argument != "" {
-		fmt.Fprintln(os.Stderr, "⚠️  The token was passed as an argument, so it may remain in your shell history; "+
+		fmt.Fprintln(os.Stderr, support.TerminalEmoji("⚠️  ")+"The token was passed as an argument, so it may remain in your shell history; "+
 			"use --stdin or --file next time.")
 	}
 	fmt.Printf("Authtoken saved to %s\n", path)
@@ -111,7 +111,7 @@ func (s authtokenSource) read() (string, error) {
 func runConfigCheck() int {
 	path, err := config.DefaultConfigPath()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s%v\n", support.TerminalEmoji("❌ "), err)
 		return 1
 	}
 	if _, statErr := os.Stat(path); statErr != nil {
@@ -119,16 +119,16 @@ func runConfigCheck() int {
 			fmt.Fprintf(os.Stderr, "No configuration file at %s\n", path)
 			return 1
 		}
-		fmt.Fprintf(os.Stderr, "❌ %v\n", statErr)
+		fmt.Fprintf(os.Stderr, "%s%v\n", support.TerminalEmoji("❌ "), statErr)
 		return 1
 	}
 	fc, err := config.LoadFileConfig(path)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s%v\n", support.TerminalEmoji("❌ "), err)
 		return 1
 	}
 	if err := config.ValidateFileConfig(fc); err != nil {
-		fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s%v\n", support.TerminalEmoji("❌ "), err)
 		return 1
 	}
 	fmt.Printf("Valid configuration file at %s\n", path)

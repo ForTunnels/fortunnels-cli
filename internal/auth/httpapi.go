@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/fortunnels/client/internal/config"
+	"github.com/fortunnels/client/internal/serverorigin"
 )
 
 // csrfCookieName matches internal/security/csrf.go (double-submit cookie).
@@ -28,8 +29,12 @@ const csrfCookieName = "csrf_token"
 //
 // Precedence: explicit --token flag, then --login + password, then config/env token, else guest.
 func SetupAuthentication(cfg *config.Config) (httpClient *http.Client, bearerToken, csrfToken string, err error) {
+	var direct *http.Client
+	if cfg.RuntimeServerSelected {
+		direct = &http.Client{CheckRedirect: serverorigin.CheckRedirect}
+	}
 	if cfg.TokenFlagProvided && strings.TrimSpace(cfg.Token) != "" {
-		return nil, strings.TrimSpace(cfg.Token), "", nil
+		return direct, strings.TrimSpace(cfg.Token), "", nil
 	}
 	if strings.TrimSpace(cfg.Login) != "" && strings.TrimSpace(cfg.Password) != "" {
 		jar, err := cookiejar.New(nil)
@@ -37,6 +42,9 @@ func SetupAuthentication(cfg *config.Config) (httpClient *http.Client, bearerTok
 			return nil, "", "", fmt.Errorf("create cookie jar: %w", err)
 		}
 		httpClient := &http.Client{Timeout: 10 * time.Second, Jar: jar}
+		if direct != nil {
+			httpClient.CheckRedirect = direct.CheckRedirect
+		}
 		if err := loginLocal(httpClient, cfg.ServerURL, cfg.Login, cfg.Password); err != nil {
 			return nil, "", "", fmt.Errorf("login failed: %w", err)
 		}
@@ -54,9 +62,9 @@ func SetupAuthentication(cfg *config.Config) (httpClient *http.Client, bearerTok
 		if err := validateConfigAuthtoken(token, cfg.TokenFromConfigFile); err != nil {
 			return nil, "", "", err
 		}
-		return nil, token, "", nil
+		return direct, token, "", nil
 	}
-	return nil, "", "", nil
+	return direct, "", "", nil
 }
 
 // loginLocal performs POST /auth/login-local and stores cookie in provided http.Client jar
@@ -74,8 +82,8 @@ func loginLocal(client *http.Client, serverURL, login, password string) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
-	if err != nil {
-		return err
+	if requestErr := serverorigin.RedactRedirectError(err, client.CheckRedirect != nil); requestErr != nil {
+		return requestErr
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -93,8 +101,8 @@ func bootstrapCSRFCookie(client *http.Client, serverURL string) error {
 		return fmt.Errorf("csrf bootstrap: %w", err)
 	}
 	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("csrf bootstrap: %w", err)
+	if requestErr := serverorigin.RedactRedirectError(err, client.CheckRedirect != nil); requestErr != nil {
+		return fmt.Errorf("csrf bootstrap: %w", requestErr)
 	}
 	defer resp.Body.Close()
 	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
