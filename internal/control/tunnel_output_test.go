@@ -84,7 +84,7 @@ func TestPrintTunnelInfo_GuestShowsSignupHint(t *testing.T) {
 
 	text := out.text()
 	assert.Contains(t, text,
-		"💡 Бесплатный аккаунт: дашборд, инспектор запросов, TCP/UDP-туннели и CLI-токен — https://fortunnels.ru/?register=1\n")
+		"Бесплатный аккаунт: дашборд, инспектор запросов, TCP/UDP-туннели и CLI-токен — https://fortunnels.ru/?register=1\n")
 	for _, marker := range []string{"Tunnel created successfully", "Tunnel ID:", "Public URL:"} {
 		assert.Equal(t, 1, strings.Count(text, marker), marker)
 	}

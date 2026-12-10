@@ -26,6 +26,7 @@ func TestAccountRequiredTunnelCreationMessageUsesRealFlags(t *testing.T) {
 
 func TestAccountRequiredUDPTunnelCreationMessageUsesTargetPort(t *testing.T) {
 	t.Parallel()
-	err := HandleTunnelCreationError(accountRequiredError{}, "https://example.test", "udp", "127.0.0.1:5353")
-	require.Contains(t, err.Error(), "fortunnels udp 5353 -login YOUR_LOGIN -pass-stdin")
+	err := HandleTunnelCreationError(accountRequiredError{}, "https://[::1]:9443", "udp", "127.0.0.1:5353")
+	require.Contains(t, err.Error(), `fortunnels udp 5353 -login YOUR_LOGIN -pass-stdin --server="https://[::1]:9443"`)
+	require.Contains(t, err.Error(), "https://[::1]:9443/login")
 }

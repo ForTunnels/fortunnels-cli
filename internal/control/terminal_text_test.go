@@ -4,6 +4,7 @@
 package control
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 
@@ -21,7 +22,12 @@ func TestPrintTunnelInfo_StripsControlCharactersFromServerFields(t *testing.T) {
 	assert.NotContains(t, text, "\x1b")
 	assert.NotContains(t, text, "\r")
 	assert.Equal(t, 4, strings.Count(text, "\n"), "server fields must not add output lines: %q", text)
-	assert.Contains(t, text, "🆔 Tunnel ID: t1✅ FORGED LINE\n")
+	want := "🆔 Tunnel ID: t1✅ FORGED LINE\n"
+	if runtime.GOOS == "windows" {
+		want = "Tunnel ID: t1✅ FORGED LINE\n"
+		assert.NotContains(t, text, "🆔")
+	}
+	assert.Contains(t, text, want)
 }
 
 func TestPrintTunnelStatusChange_StripsControlCharacters(t *testing.T) {
@@ -29,5 +35,9 @@ func TestPrintTunnelStatusChange_StripsControlCharacters(t *testing.T) {
 
 	NewWatcher(out).printTunnelStatusChange("weird\n❌ FORGED\x1b[31m")
 
-	assert.Equal(t, "📨 Tunnel status changed on server: weird❌ FORGED[31m\n", out.text())
+	want := "Tunnel status changed on server: weird❌ FORGED[31m\n"
+	if runtime.GOOS != "windows" {
+		want = "📨 " + want
+	}
+	assert.Equal(t, want, out.text())
 }

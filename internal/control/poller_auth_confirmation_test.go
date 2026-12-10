@@ -14,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/fortunnels/client/internal/serverorigin"
 )
 
 // scriptedPollClient answers the nth poll with script[n]; the last entry repeats.
@@ -83,4 +85,32 @@ func TestPoller_MissingTunnelEndsImmediately(t *testing.T) {
 		t.Fatal("exists=false did not end the tunnel")
 	}
 	assert.Equal(t, int32(1), calls.Load())
+}
+
+func TestPoller_RefusedRedirectEndsImmediately(t *testing.T) {
+	for _, tt := range []struct {
+		location string
+		wantErr  string
+	}{
+		{"https://server.test:8443/fixture-private", "outside the configured server origin"},
+		{"https://[fixture-private/next", "invalid destination"},
+	} {
+		var calls atomic.Int32
+		client := &http.Client{CheckRedirect: serverorigin.CheckRedirect, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusTemporaryRedirect, Header: http.Header{"Location": []string{tt.location}},
+				Body: http.NoBody, Request: r,
+			}, nil
+		})}
+		terminal := runPoller(t, client, time.Second)
+		select {
+		case err := <-terminal:
+			require.ErrorContains(t, err, tt.wantErr)
+			require.NotContains(t, err.Error(), "fixture-private")
+		case <-time.After(time.Second):
+			t.Fatal("redirect refusal did not end the poller")
+		}
+		assert.Equal(t, int32(1), calls.Load())
+	}
 }

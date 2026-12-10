@@ -31,6 +31,34 @@ func TestValidateUDPModeFlags(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "reverse with an ephemeral IPv6 listener and named destination",
+			cfg: &Config{
+				TunnelSelection: TunnelSelection{Protocol: protoUDP},
+				UDPListen:       "[::1]:0",
+				UDPDst:          "dns.example:domain",
+			},
+		},
+		{
+			name: "reverse listen missing port",
+			cfg: &Config{
+				TunnelSelection: TunnelSelection{Protocol: protoUDP},
+				UDPListen:       "localhost",
+				UDPDst:          "127.0.0.1:53",
+			},
+			wantErr:   true,
+			errSubstr: "invalid UDP listen address",
+		},
+		{
+			name: "reverse destination missing port",
+			cfg: &Config{
+				TunnelSelection: TunnelSelection{Protocol: protoUDP},
+				UDPListen:       ":5353",
+				UDPDst:          "dns.example",
+			},
+			wantErr:   true,
+			errSubstr: "invalid UDP destination",
+		},
+		{
 			name: "only listen",
 			cfg: &Config{
 				TunnelSelection: TunnelSelection{Protocol: protoUDP},
@@ -77,6 +105,27 @@ func TestIsUDPExposeLocalMode(t *testing.T) {
 		UDPListen:       ":1",
 		UDPDst:          "127.0.0.1:1",
 	}))
+}
+
+func TestValidateUDPReversePortRange(t *testing.T) {
+	cfg := Config{
+		TunnelSelection: TunnelSelection{Protocol: protoUDP},
+		UDPListen:       ":65535",
+		UDPDst:          "localhost:0",
+	}
+	require.NoError(t, ValidateUDPModeFlags(&cfg))
+
+	for _, port := range []string{"-1", "65536", "999999999999999999999"} {
+		t.Run(port, func(t *testing.T) {
+			candidate := cfg
+			candidate.UDPListen = ":" + port
+			require.ErrorContains(t, ValidateUDPModeFlags(&candidate), "invalid UDP listen address: port must be between 0 and 65535")
+
+			candidate.UDPListen = ":0"
+			candidate.UDPDst = "localhost:" + port
+			require.ErrorContains(t, ValidateUDPModeFlags(&candidate), "invalid UDP destination: port must be between 0 and 65535")
+		})
+	}
 }
 
 func TestValidateUDPExposeLocalOptions(t *testing.T) {
