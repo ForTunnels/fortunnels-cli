@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	ctrl "github.com/fortunnels/client/internal/control"
+	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
 type commandQuotaOutput struct{ bytes.Buffer }
@@ -45,4 +46,31 @@ func TestTrafficQuota_OrdinaryRemovalPreservesSuccessfulExit(t *testing.T) {
 	errCh <- context.Canceled
 	require.NoError(t, waitForProtocol(t.Context(), coordinator, errCh, serveExit{}))
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
+}
+
+func TestLifecycleSignalUsesServerExitCode(t *testing.T) {
+	for _, action := range []string{protocolv1.ActionStopOK, protocolv1.ActionStopError} {
+		t.Run(action, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			out := &commandQuotaOutput{}
+			terminal := ctrl.NewTerminalCoordinator(out, cancel)
+			lifecycleSignal(terminal)(protocolv1.LifecycleEventPayload{
+				Reason:  "future",
+				Outcome: &protocolv1.LifecycleOutcome{Action: action, Message: "server message"},
+			})
+			err := waitForProtocol(t.Context(), terminal, make(chan error), serveExit{})
+			if action == protocolv1.ActionStopOK {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				require.Equal(t, 1, exitCodeFor(err))
+				var stderr bytes.Buffer
+				writeWorkflowError(&stderr, err)
+				require.Empty(t, stderr.String())
+			}
+			require.Equal(t, "reported\n", out.String())
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+		})
+	}
 }

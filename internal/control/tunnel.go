@@ -32,7 +32,8 @@ type TunnelResponse = protocolv1.Tunnel
 // or detail requests.
 type CreatedTunnel struct {
 	TunnelResponse
-	DPAuth string `json:"dp_auth,omitempty"`
+	DPAuth   string `json:"dp_auth,omitempty"`
+	Guidance string `json:"-"`
 }
 
 const maxTunnelErrorBodyBytes = 64 << 10
@@ -44,21 +45,28 @@ const maxTunnelResponseBytes = 1 << 20
 // TunnelCreateError preserves the safe structured server error contract while
 // keeping legacy status/body responses compatible.
 type TunnelCreateError struct {
-	Status  int
-	Code    string
-	Message string
-	Quota   string
+	Status   int
+	Code     string
+	Message  string
+	Quota    string
+	Guidance string
 }
 
 func (e *TunnelCreateError) Error() string {
 	if e == nil {
 		return "tunnel creation failed"
 	}
+	if e.Guidance != "" {
+		return fmt.Sprintf("server returned status %d: %s", e.Status, e.Guidance)
+	}
 	if e.Message != "" {
 		return fmt.Sprintf("server returned status %d: %s", e.Status, e.Message)
 	}
 	return fmt.Sprintf("server returned status %d", e.Status)
 }
+
+// ServerGuidance supplies optional safe text for credential rejection and hint selection.
+func (e *TunnelCreateError) ServerGuidance() string { return e.Guidance }
 
 func (e *TunnelCreateError) ErrorCode() string { return e.Code }
 func (e *TunnelCreateError) HTTPStatus() int   { return e.Status }
@@ -139,26 +147,34 @@ func createTunnelRequest(ctx context.Context, input *CreateRequest) (*CreatedTun
 		return nil, decodeTunnelCreateError(resp.StatusCode, bodyBytes)
 	}
 
-	var tunnel CreatedTunnel
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTunnelResponseBytes)).Decode(&tunnel); err != nil {
+	var result struct {
+		CreatedTunnel
+		RawGuidance json.RawMessage `json:"guidance"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTunnelResponseBytes)).Decode(&result); err != nil {
 		return nil, err
 	}
 
-	return &tunnel, nil
+	result.Guidance = support.ServerText(result.RawGuidance)
+	return &result.CreatedTunnel, nil
 }
 
 func decodeTunnelCreateError(status int, body []byte) error {
-	var apiErr protocolv1.APIError
+	var apiErr struct {
+		protocolv1.APIError
+		RawGuidance json.RawMessage `json:"guidance"`
+	}
 	if json.Unmarshal(body, &apiErr) == nil {
 		message := apiErr.Message
 		if message == "" {
 			message = apiErr.Error
 		}
 		return &TunnelCreateError{
-			Status:  status,
-			Code:    support.SanitizeTerminalText(apiErr.Code),
-			Message: truncateErrorBody(support.SanitizeTerminalText(message)),
-			Quota:   support.SanitizeTerminalText(apiErr.Quota),
+			Status:   status,
+			Code:     support.SanitizeTerminalText(apiErr.Code),
+			Message:  truncateErrorBody(support.SanitizeTerminalText(message)),
+			Quota:    support.SanitizeTerminalText(apiErr.Quota),
+			Guidance: support.ServerText(apiErr.RawGuidance),
 		}
 	}
 	return &TunnelCreateError{Status: status, Message: truncateErrorBody(support.SanitizeTerminalText(strings.TrimSpace(string(body))))}
@@ -261,6 +277,12 @@ func PrintTunnelInfo(serverURL string, tunnel *TunnelResponse) {
 }
 
 func PrintTunnelInfoWithOutput(out Output, serverURL string, tunnel *TunnelResponse) {
+	PrintCreatedTunnel(out, serverURL, &CreatedTunnel{TunnelResponse: *tunnel})
+}
+
+// PrintCreatedTunnel prefers a server guest notice to locally composed advice.
+func PrintCreatedTunnel(out Output, serverURL string, created *CreatedTunnel) {
+	tunnel := &created.TunnelResponse
 	if out == nil {
 		out = StdOutput{}
 	}
@@ -269,6 +291,10 @@ func PrintTunnelInfoWithOutput(out Output, serverURL string, tunnel *TunnelRespo
 	out.Printf("%sTunnel ID: %s\n", support.TerminalEmoji("🆔 "), support.SanitizeTerminalText(tunnel.ID))
 	out.Printf("%sStatus: %s\n", support.TerminalEmoji("📊 "), support.SanitizeTerminalText(tunnel.Status))
 	if tunnel.IsGuest {
+		if created.Guidance != "" {
+			out.Printf("%s%s\n", support.TerminalEmoji("ℹ️ "), created.Guidance)
+			return
+		}
 		out.Printf(
 			"%sГостевой туннель: срок жизни до %s%s.\n", support.TerminalEmoji("ℹ️ "),
 			tunnel.ExpiresAt.Local().Format("2006-01-02 15:04:05"),

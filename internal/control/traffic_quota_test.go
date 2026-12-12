@@ -189,3 +189,83 @@ func TestTrafficQuota_LegacyWireCompatibility(t *testing.T) {
 	require.True(t, w.handleControlMessage(legacy, make(chan struct{}, 1), make(chan time.Duration, 1), done, &once, time.Second, nil))
 	require.EqualError(t, <-legacyTerminal, MsgTunnelRemovedExiting)
 }
+
+func TestLifecycleOutcomeWatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, event, body, message string
+		failed                     bool
+	}{
+		{"new reason", "tunnel_updated", `{"tunnel_id":"t","reason":"future","outcome":{"action":"stop_error","message":"new %s"}}`, "new %s", true},
+		{"successful override", "tunnel_closed", `{"tunnel_id":"t","reason":"monthly_traffic","outcome":{"action":"stop_ok","message":"done"}}`, "done", false},
+		{"continued expiry", "tunnel_updated", `{"tunnel_id":"t","status":"expired","outcome":{"action":"continue"}}`, "", false},
+		{"closed contradiction", "tunnel_closed", `{"tunnel_id":"t","reason":"monthly_traffic","outcome":{"action":"continue"}}`, MsgTunnelRemovedExiting, false},
+		{"foreign", "tunnel_closed", `{"tunnel_id":"other","outcome":{"action":"stop_ok"}}`, "", false},
+		{"unscoped", "tunnel_updated", `{"outcome":{"action":"stop_error"}}`, "", false},
+		{"malformed outcome", "tunnel_closed", `{"tunnel_id":"t","reason":"monthly_traffic","outcome":42}`, MonthlyTrafficLimitMessage(time.Time{}), true},
+		{"null", "tunnel_closed", `{"tunnel_id":"t","outcome":null}`, MsgTunnelRemovedExiting, false},
+		{"unknown", "tunnel_updated", `{"tunnel_id":"t","status":"expired","outcome":{"action":"future"}}`, MsgTunnelRemovedExiting, false},
+		{"invalid action", "tunnel_closed", `{"tunnel_id":"t","outcome":{"action":false,"message":"ignored"}}`, MsgTunnelRemovedExiting, false},
+		{"unsafe message", "tunnel_updated", `{"tunnel_id":"t","outcome":{"action":"stop_ok","message":"\u001b\r\n\u202e"}}`, MsgTunnelRemovedExiting, false},
+		{"invalid message", "tunnel_updated", `{"tunnel_id":"t","outcome":{"action":"stop_error","message":[]}}`, "Tunnel stopped with an error. Exiting.", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := &quotaTestOutput{}
+			terminal := NewTerminalCoordinator(out, nil)
+			w := NewLifecycleWatcher(out, terminal.Signal)
+			w.tunnelID = "t"
+			msg := protocolv1.Envelope{Type: tc.event, Payload: []byte(tc.body)}
+			var once sync.Once
+			stopped := w.handleControlMessage(msg, nil, nil, make(chan struct{}), &once, time.Second, nil)
+			require.Equal(t, tc.message != "", stopped)
+			require.Equal(t, tc.failed, terminal.ExitError() != nil)
+			require.Equal(t, tc.message, strings.TrimSpace(out.String()))
+		})
+	}
+}
+
+func TestLifecycleOutcomePoll(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"failure on active", `{"exists":true,"tunnels":[{"id":"t"}],"outcome":{"action":"stop_error","message":"new reason"}}`, "new reason"},
+		{"continue overrides exhausted", `{"exists":true,"tunnels":[{"id":"t","limit_indicators":{"traffic":{"state":"exhausted"}}}],"outcome":{"action":"continue"}}`, ""},
+		{"ok on missing", `{"exists":false,"outcome":{"action":"stop_ok","message":"gone"}}`, "gone"},
+		{"wrong ID", `{"exists":true,"tunnels":[{"id":"other","status":"expired"}],"outcome":{"action":"stop_error"}}`, ""},
+		{"legacy expiry", `{"exists":true,"status":"expired","outcome":[]}`, MsgTunnelRemovedExiting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				require.Equal(t, "Bearer token", r.Header.Get("Authorization"))
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})}
+			stop, _, _, err := checkTunnelTerminalDetailedContext(t.Context(), client, "https://server.test", "t", "token")
+			require.Equal(t, tc.want != "", stop)
+			if stop {
+				out := &quotaTestOutput{}
+				terminal := NewTerminalCoordinator(out, nil)
+				terminal.Signal(err)
+				require.Equal(t, tc.want, strings.TrimSpace(out.String()))
+				require.Equal(t, tc.name == "failure on active", terminal.ExitError() != nil)
+			}
+		})
+	}
+}
+
+func TestConcurrentLifecycleOutcomesAgreeWithFirstMessage(t *testing.T) {
+	out := &quotaTestOutput{}
+	coordinator := NewTerminalCoordinator(out, nil)
+	var wg sync.WaitGroup
+	for _, action := range []string{protocolv1.ActionStopOK, protocolv1.ActionStopError} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			coordinator.Signal(terminalOutcome(&protocolv1.LifecycleOutcome{Action: action, Message: action}))
+		}()
+	}
+	wg.Wait()
+	if coordinator.ExitError() != nil {
+		require.Equal(t, "stop_error\n", out.String())
+	} else {
+		require.Equal(t, "stop_ok\n", out.String())
+	}
+}

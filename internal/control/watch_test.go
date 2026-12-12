@@ -263,7 +263,10 @@ func TestDecodeTunnelClosePayloadReason(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := decodeTunnelClosePayload(envelopeFromMap(tt.msg))
+			msg := envelopeFromMap(tt.msg)
+			msg.Type = protocolv1.EventTunnelClosed
+			result, ok := decodeLifecyclePayload(msg, "")
+			assert.True(t, ok)
 			assert.Equal(t, tt.expected, result.Reason, "decodeTunnelClosePayload() reason = %v, want %v")
 		})
 	}

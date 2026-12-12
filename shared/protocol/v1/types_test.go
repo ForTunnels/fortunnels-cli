@@ -104,3 +104,39 @@ func TestTunnelLimitIndicatorsJSON(t *testing.T) {
 	require.NotContains(t, s, "user_id")
 	require.NotContains(t, s, "plan")
 }
+
+func TestLifecycleOutcomeLegacyDecoders(t *testing.T) {
+	outcome := &LifecycleOutcome{Action: ActionStopError, Message: "Limit reached"}
+	reset := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	event := LifecycleEventPayload{TunnelID: "one", Reason: ReasonMonthlyTraffic, ResetAt: &reset, Outcome: outcome}
+	wire := NewEnvelope(EventTunnelClosed, event)
+	var oldEvent struct {
+		TunnelID string    `json:"tunnel_id"`
+		Reason   string    `json:"reason"`
+		ResetAt  time.Time `json:"reset_at"`
+	}
+	require.NoError(t, wire.DecodePayload(&oldEvent))
+	require.Equal(t, event.TunnelID, oldEvent.TunnelID)
+	require.Equal(t, event.Reason, oldEvent.Reason)
+	require.Equal(t, reset, oldEvent.ResetAt)
+	require.Contains(t, string(wire.Payload), `"outcome":{"action":"stop_error"`)
+	body, err := json.Marshal(TunnelListResponse{Exists: true, Tunnels: []Tunnel{{ID: "one", Status: StatusPaused}}, Count: 1, Total: 1, Outcome: outcome})
+	require.NoError(t, err)
+	var oldSnapshot struct {
+		Exists  bool     `json:"exists"`
+		Tunnels []Tunnel `json:"tunnels"`
+	}
+	require.NoError(t, json.Unmarshal(body, &oldSnapshot))
+	require.True(t, oldSnapshot.Exists)
+	require.Len(t, oldSnapshot.Tunnels, 1)
+	require.Equal(t, StatusPaused, oldSnapshot.Tunnels[0].Status)
+	body, err = json.Marshal(APIError{Code: "quota_exceeded", Quota: "max_concurrent_tunnels", Guidance: "Stop an active tunnel."})
+	require.NoError(t, err)
+	var oldError struct {
+		Code  string `json:"code"`
+		Quota string `json:"quota"`
+	}
+	require.NoError(t, json.Unmarshal(body, &oldError))
+	require.Equal(t, "quota_exceeded", oldError.Code)
+	require.Equal(t, "max_concurrent_tunnels", oldError.Quota)
+}

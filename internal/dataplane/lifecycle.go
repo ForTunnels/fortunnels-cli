@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fortunnels/client/internal/support"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
@@ -21,6 +22,7 @@ type LifecycleHandler func(protocolv1.LifecycleEventPayload)
 
 type lifecycleSetup struct {
 	handler  LifecycleHandler
+	tunnelID string
 	inboxID  string
 	deadline time.Time
 }
@@ -52,7 +54,7 @@ func startLifecycleStream(stream lifecycleStream, setup lifecycleSetup) error {
 		return fmt.Errorf("write lifecycle control preface: %w", err)
 	}
 	if setup.inboxID == "" {
-		go readLifecycleControlStream(stream, setup.handler)
+		go readLifecycleControlStream(stream, setup)
 		return nil
 	}
 	reader := bufio.NewReaderSize(stream, maxPrefaceBytes)
@@ -98,8 +100,8 @@ func readInboxReady(reader *bufio.Reader, id string) error {
 // the first terminal one. Each event is read as one line of at most
 // maxPrefaceBytes, so a server cannot grow the client's memory by sending an
 // endless or oversized event; such a stream simply ends.
-func readLifecycleControlStream(stream io.Reader, handler LifecycleHandler) {
-	readLifecycleFrames(bufio.NewReaderSize(stream, maxPrefaceBytes), lifecycleSetup{handler: handler})
+func readLifecycleControlStream(stream io.Reader, setup lifecycleSetup) {
+	readLifecycleFrames(bufio.NewReaderSize(stream, maxPrefaceBytes), setup)
 }
 
 func readLifecycleFrames(reader *bufio.Reader, setup lifecycleSetup) {
@@ -112,29 +114,19 @@ func readLifecycleFrames(reader *bufio.Reader, setup lifecycleSetup) {
 		if line == "" {
 			continue
 		}
-		var event struct {
-			Event    string     `json:"event"`
-			TunnelID string     `json:"tunnel_id"`
-			Status   string     `json:"status,omitempty"`
-			Reason   string     `json:"reason,omitempty"`
-			ResetAt  *time.Time `json:"reset_at,omitempty"`
-		}
-		if err := json.Unmarshal([]byte(line), &event); err != nil {
+		var record support.LifecycleRecord
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
 			return
 		}
-		if setup.inboxID != "" && event.TunnelID != setup.inboxID {
+		if (setup.inboxID != "" && record.TunnelID != setup.inboxID) || (setup.tunnelID != "" && record.TunnelID == "") {
 			continue
 		}
-		if event.Event != protocolv1.EventTunnelClosed && event.Status != protocolv1.StatusExpired {
+		payload, ok := record.ForTunnel(setup.tunnelID)
+		if !ok || !support.TerminalEvent(record.Event, &payload) {
 			continue
 		}
 		if setup.handler != nil {
-			setup.handler(protocolv1.LifecycleEventPayload{
-				TunnelID: event.TunnelID,
-				Status:   event.Status,
-				Reason:   event.Reason,
-				ResetAt:  event.ResetAt,
-			})
+			setup.handler(payload)
 		}
 		return
 	}

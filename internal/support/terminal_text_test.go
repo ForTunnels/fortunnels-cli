@@ -4,6 +4,7 @@
 package support
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -23,4 +24,10 @@ func TestSanitizeTerminalText(t *testing.T) {
 			assert.Equal(t, tt.want, SanitizeTerminalText(tt.in))
 		})
 	}
+}
+
+func TestServerTextLimitsDisplayedRunes(t *testing.T) {
+	text := strings.Repeat("界", 512)
+	assert.Equal(t, text, ServerText([]byte(`"\u0000\u202e`+text+`overflow"`)))
+	assert.Empty(t, ServerText([]byte(`{}`)))
 }

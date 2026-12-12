@@ -36,7 +36,7 @@ func hintForCode(code string) string {
 // reservationHint returns the hint for an address or quota refusal, or an empty string for other errors.
 func reservationHint(err error) string {
 	var createErr *ctrl.TunnelCreateError
-	if !errors.As(err, &createErr) {
+	if !errors.As(err, &createErr) || createErr.Guidance != "" {
 		return ""
 	}
 	if createErr.Code == ctrl.CodeQuotaExceeded {
