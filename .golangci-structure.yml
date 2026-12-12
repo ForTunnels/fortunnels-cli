@@ -1,12 +1,9 @@
-# Structure profile (quality-toolchain skill, go.md "Structure profile"): limits that keep an agent's
-# change inside one small function, type and package. Existing code predates it, so this run reports
-# only issues in lines changed since master; .golangci.yml keeps the defect set and its baseline.
+# Check structural changes against master.
 run:
   timeout: 3m
   modules-download-mode: readonly
 
 output:
-  # The agent opens the file anyway; echoing each source line only costs tokens.
   print-issued-lines: false
 
 linters-settings:
@@ -96,8 +93,6 @@ linters:
 
 issues:
   new-from-merge-base: master
-  exclude-dirs:
-    - web/app/node_modules
   exclude-rules:
     - path: _test\.go
       linters: [err113, funlen, gochecknoglobals, gocognit, gocyclo, ireturn, nestif]

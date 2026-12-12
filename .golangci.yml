@@ -2,9 +2,6 @@ run:
   timeout: 3m
   modules-download-mode: readonly
 
-# The client is published as open source, so on top of the defect set it keeps
-# the readability checks people reading the code rely on: formatting, import
-# grouping, line length, naming and comment style, spelling and simplifications.
 linters-settings:
   gci:
     sections:

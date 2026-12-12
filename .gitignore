@@ -1,6 +1,10 @@
 /bin/
 /dist/
 /coverage.out
+/fortunnels
+/client
+/dataplane.psk
+/token.txt
 
 *.exe
 *.msi
@@ -11,6 +15,7 @@
 *.out
 *.log
 
+/.serena/
 /.idea/
 /.vscode/
 .DS_Store
