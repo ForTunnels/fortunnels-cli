@@ -23,6 +23,12 @@ func checkTunnelTerminal(client *http.Client, serverURL, tunnelID, bearer string
 	return terminal
 }
 
+func checkTunnelTerminalDetailedContext(parent context.Context, client *http.Client, serverURL, tunnelID, bearer string) (bool, string, int, error) {
+	p := LifecyclePoll{Client: client, ServerURL: serverURL, ID: tunnelID, Bearer: bearer}
+	r := p.check(parent)
+	return r.terminal, r.status, r.statusCode, r.reason
+}
+
 func checkTunnelDeleted(client *http.Client, serverURL, tunnelID string) bool {
 	return checkTunnelTerminal(client, serverURL, tunnelID, "")
 }

@@ -18,6 +18,54 @@ import (
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
+func TestReservedRecoveryRequiresMatchingInactiveTunnel(t *testing.T) {
+	created := TunnelResponse{ID: "old", UserID: 8, PublicURL: "https://shop.example"}
+	inactive := created
+	inactive.Status = statusNotActive
+	for _, tc := range []struct {
+		name string
+		edit func(*protocolv1.TunnelListResponse)
+		want bool
+	}{
+		{name: "lost session", want: true},
+		{name: "owner response omits user id", edit: func(r *protocolv1.TunnelListResponse) { r.Tunnels[0].UserID = 0 }, want: true},
+		{name: "paused", edit: func(r *protocolv1.TunnelListResponse) { r.Tunnels[0].Status = statusPaused }},
+		{name: "active", edit: func(r *protocolv1.TunnelListResponse) { r.Tunnels[0].Status = statusActive }},
+		{name: "deleted", edit: func(r *protocolv1.TunnelListResponse) { r.Exists = false }},
+		{name: "other tunnel", edit: func(r *protocolv1.TunnelListResponse) { r.Tunnels[0].ID = "other" }},
+		{name: "other owner", edit: func(r *protocolv1.TunnelListResponse) { r.Tunnels[0].UserID++ }},
+		{name: "guest", edit: func(r *protocolv1.TunnelListResponse) { r.Tunnels[0].IsGuest = true }},
+		{name: "renamed", edit: func(r *protocolv1.TunnelListResponse) { r.Tunnels[0].PublicURL = "https://new.example" }},
+		{name: "expired", edit: func(r *protocolv1.TunnelListResponse) { r.Tunnels[0].ExpiresAt = time.Now().Add(-time.Hour) }},
+		{name: "public status", edit: func(r *protocolv1.TunnelListResponse) {
+			r.Tunnels = nil
+			r.Status = statusNotActive
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := protocolv1.TunnelListResponse{Exists: true, Tunnels: []TunnelResponse{inactive}}
+			if tc.edit != nil {
+				tc.edit(&response)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				assert.NoError(t, json.NewEncoder(w).Encode(response))
+			}))
+			defer server.Close()
+			p := LifecyclePoll{Client: server.Client(), ServerURL: server.URL, ID: created.ID, ReservedURL: created.PublicURL, OwnerID: created.UserID}
+			result := p.check(t.Context())
+			require.Equal(t, http.StatusOK, result.statusCode)
+			require.Equal(t, tc.want || !response.Exists, result.terminal)
+			if tc.want {
+				require.ErrorIs(t, result.reason, ErrReservationInactive)
+			} else {
+				require.NoError(t, result.reason)
+			}
+			p.ReservedURL = ""
+			require.NoError(t, p.check(t.Context()).reason, "an ordinary tunnel must not request a replacement")
+		})
+	}
+}
+
 func TestCreateTunnel_ReportsOnlyValidBuildVersions(t *testing.T) {
 	for _, version := range []string{"2026.12.1+abc", "", "invalid\nversion"} {
 		t.Run(version, func(t *testing.T) {

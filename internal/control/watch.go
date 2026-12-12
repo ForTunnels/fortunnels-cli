@@ -5,12 +5,9 @@ package control
 
 import (
 	"context"
-	"encoding/json"
-	"io"
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -20,7 +17,6 @@ import (
 
 	"github.com/fortunnels/client/internal/config"
 	"github.com/fortunnels/client/internal/dataplane"
-	"github.com/fortunnels/client/internal/serverorigin"
 	"github.com/fortunnels/client/internal/support"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 	"github.com/fortunnels/client/shared/wsconn"
@@ -249,7 +245,25 @@ func RunFallbackLifecyclePollerWithReasonContext(
 	onTerminal func(error),
 	interval time.Duration,
 ) {
-	client := ensurePollClient(httpClient)
+	poll := LifecyclePoll{Client: httpClient, ServerURL: serverURL, ID: tunnelID, Bearer: bearer}
+	poll.Run(ctx, onTerminal, interval)
+}
+
+// LifecyclePoll watches one tunnel. Only a client that created a tunnel with
+// an explicit --url sets ReservedURL and OwnerID from the creation response.
+type LifecyclePoll struct {
+	Client      *http.Client
+	ServerURL   string
+	ID          string
+	Bearer      string
+	ReservedURL string
+	OwnerID     int64
+}
+
+// Run reports the first terminal outcome and stops when the serving context ends.
+func (p *LifecyclePoll) Run(ctx context.Context, onTerminal func(error), interval time.Duration) {
+	poll := *p
+	poll.Client = ensurePollClient(p.Client)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	authRejections := 0
@@ -258,12 +272,12 @@ func RunFallbackLifecyclePollerWithReasonContext(
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			terminal, _, statusCode, terminalErr := checkTunnelTerminalDetailedContext(ctx, client, serverURL, tunnelID, bearer)
-			if !terminal {
+			result := poll.check(ctx)
+			if !result.terminal {
 				authRejections = 0
 				continue
 			}
-			if isAuthRejection(statusCode) {
+			if isAuthRejection(result.statusCode) {
 				// A proxy or WAF can answer one poll with 401/403 while the
 				// tunnel is fine; only a repeated rejection means removal.
 				authRejections++
@@ -271,7 +285,7 @@ func RunFallbackLifecyclePollerWithReasonContext(
 					continue
 				}
 			}
-			onTerminal(terminalErr)
+			onTerminal(result.reason)
 			return
 		}
 	}
@@ -283,57 +297,6 @@ const authFailureConfirmations = 3
 
 func isAuthRejection(statusCode int) bool {
 	return statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden
-}
-
-func checkTunnelTerminalDetailedContext(parent context.Context, client *http.Client, serverURL, tunnelID, bearer string) (terminal bool, status string, statusCode int, terminalErr error) {
-	timeout := client.Timeout
-	if timeout <= 0 {
-		timeout = 5 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(parent, timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "GET", serverURL+"/api/tunnels?id="+url.QueryEscape(tunnelID), http.NoBody)
-	if err != nil {
-		return false, "", 0, nil
-	}
-	if strings.TrimSpace(bearer) != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
-	}
-	resp, err := client.Do(req)
-	if requestErr := serverorigin.RedactRedirectError(err, client.CheckRedirect != nil); requestErr != nil {
-		if serverorigin.IsRedirectError(requestErr) {
-			return true, "", 0, requestErr
-		}
-		return false, "", 0, nil
-	}
-	defer resp.Body.Close()
-
-	// 401/403 from GET /api/tunnels?id=<id> means tunnel removed or access revoked for this session/token.
-	// One answer is reported as terminal here; the poll loop requires authFailureConfirmations in a row.
-	if isAuthRejection(resp.StatusCode) {
-		logDebug("%d from GET /api/tunnels → terminal (tunnel removed or access revoked)", resp.StatusCode)
-		return true, "", resp.StatusCode, nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		return false, "", resp.StatusCode, nil
-	}
-
-	var payload protocolv1.TunnelListResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTunnelResponseBytes)).Decode(&payload); err != nil {
-		return false, "", resp.StatusCode, nil
-	}
-	status = tunnelStatusFromPayload(payload)
-	if quotaErr := trafficQuotaErrorFromPayload(payload, tunnelID); quotaErr != nil {
-		return true, status, resp.StatusCode, quotaErr
-	}
-
-	if !payload.Exists {
-		return true, status, resp.StatusCode, nil
-	}
-	if status == StatusExpired {
-		return true, status, resp.StatusCode, nil
-	}
-	return false, status, resp.StatusCode, nil
 }
 
 func trafficQuotaErrorFromPayload(payload protocolv1.TunnelListResponse, tunnelID string) error {

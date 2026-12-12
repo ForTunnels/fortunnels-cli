@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +13,34 @@ import (
 	"github.com/fortunnels/client/internal/config"
 	ctrl "github.com/fortunnels/client/internal/control"
 )
+
+var errReservationChanged = errors.New("replacement tunnel does not match the reserved address or account")
+
+// serveWithReservationRecovery keeps the original credentials and --url across
+// replacements. Only the authenticated status poll can request a new tunnel.
+// The server still enforces plan limits and refuses a live incumbent.
+func serveWithReservationRecovery(ctx context.Context, cfg *config.Config, request *ctrl.CreateRequest, current *ctrl.CreatedTunnel) error {
+	for {
+		err := serveCreatedTunnel(ctx, cfg, request, current)
+		if !errors.Is(err, ctrl.ErrReservationInactive) {
+			return err
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil
+		}
+		next, err := createForServing(ctx, cfg, request)
+		if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if next.IsGuest || next.UserID != current.UserID || next.PublicURL != current.PublicURL {
+			return errReservationChanged
+		}
+		current = next
+	}
+}
 
 // hintForCode returns the one-line next step for a reserved-address refusal code, or an empty string.
 func hintForCode(code string) string {
