@@ -1,33 +1,25 @@
-# Contributing
+# Reviewing the client
 
-Thanks for considering a contribution to ForTunnels Client.
+The [license](LICENSE) permits source inspection and compiling the client for
+use with ForTunnels. Contact <support@fortunnels.ru> for permission to modify
+or redistribute the source.
 
-## Getting Started
+## Build and test
 
-- Fork the repository and create a feature branch.
-- Keep changes focused and small when possible.
-- Run checks before submitting:
-  - `make check`
+Use the Go toolchain specified in [go.mod](go.mod). From the repository root,
+run the following commands.
 
-## Quality tools
+```sh
+go build -o fortunnels ./cmd/client
+go test ./...
+```
 
-The repository owns the versions of Go quality tools. Bootstrap them with
-`./scripts/ci/ensure-quality-tools.sh`; it installs pinned binaries only under
-`.cache/quality-tools/bin`, and the Make targets run it automatically when
-needed. Do not use global `go install` copies or `@latest` for repository
-checks. GolangCI-Lint v1.64.8 is the enforcing lint lane.
+On macOS or Linux, `make check` also runs vet, formatting checks, both lint
+profiles, and govulncheck. The first run installs the pinned Go tools and
+requires internet access. The vulnerability check uses the Go vulnerability
+database.
 
-The client is public, so its checks include readability: formatting and import
-grouping, line length, naming and comment style, spelling, and markdownlint and
-yamllint for docs and YAML. Run `make format` before `make check`.
+## Reporting issues
 
-## Pull Requests
-
-- Provide a clear description of the change and motivation.
-- Include tests when behavior changes.
-- Avoid unrelated refactors in the same PR.
-
-## Security Issues
-
-Do not open public issues for security vulnerabilities.
-See `SECURITY.md` for the reporting process.
+Include the CLI version, operating system, and steps to reproduce the issue.
+For vulnerabilities, follow the private reporting process in [SECURITY.md](SECURITY.md).
