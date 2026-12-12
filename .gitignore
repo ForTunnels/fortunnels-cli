@@ -26,3 +26,5 @@
 
 graphify-out/
 .cache/
+
+/opencode.json
