@@ -3,16 +3,17 @@ SHELL := /bin/bash
 
 export GOWORK=off
 
-THIS_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
-REPO_ROOT := $(abspath $(THIS_DIR)/../..)
-QUALITY_TOOLS_BIN := $(REPO_ROOT)/.cache/quality-tools/bin
-ENSURE_QUALITY_TOOLS := $(REPO_ROOT)/scripts/ci/ensure-quality-tools.sh
-GOCACHE ?= $(REPO_ROOT)/.cache/go-build
-GOMODCACHE ?= $(REPO_ROOT)/.cache/go-mod
-GOLANGCI_LINT_CACHE ?= $(REPO_ROOT)/.cache/golangci-v1-client
-export GOCACHE
-export GOMODCACHE
-export GOLANGCI_LINT_CACHE
+SUPERPROJECT := $(shell git rev-parse --show-superproject-working-tree 2>/dev/null)
+ifneq ($(SUPERPROJECT),)
+ifneq ($(wildcard $(SUPERPROJECT)/scripts/ci/ensure-quality-tools.sh),)
+ENSURE_QUALITY_TOOLS := $(SUPERPROJECT)/scripts/ci/ensure-quality-tools.sh
+QUALITY_TOOLS_BIN := $(SUPERPROJECT)/.cache/quality-tools/bin
+export GOCACHE ?= $(SUPERPROJECT)/.cache/go-build
+export GOMODCACHE ?= $(SUPERPROJECT)/.cache/go-mod
+export GOLANGCI_LINT_CACHE ?= $(SUPERPROJECT)/.cache/golangci-v1-client
+endif
+endif
+QUALITY_TOOLS_BIN ?= .cache/quality-tools/bin
 
 BIN_DIR ?= ./bin
 ARTIFACTS_DIR ?= ./dist
@@ -25,9 +26,19 @@ DEFAULT_SERVER_URL ?= https://fortunnels.ru
 
 all: build
 
-# Callers that already ran the bootstrap (apps/Makefile, check) pass QUALITY_TOOLS_READY=1 to skip a second run.
+ifdef ENSURE_QUALITY_TOOLS
 quality-tools:
-	@[ -n "$(QUALITY_TOOLS_READY)" ] || $(ENSURE_QUALITY_TOOLS)
+	@[ -n "$(QUALITY_TOOLS_READY)" ] || "$(ENSURE_QUALITY_TOOLS)"
+else
+quality-tools: $(addprefix $(QUALITY_TOOLS_BIN)/,gofumpt goimports golangci-lint govulncheck)
+
+$(QUALITY_TOOLS_BIN)/gofumpt: tool = mvdan.cc/gofumpt@v0.7.0
+$(QUALITY_TOOLS_BIN)/goimports: tool = golang.org/x/tools/cmd/goimports@v0.31.0
+$(QUALITY_TOOLS_BIN)/golangci-lint: tool = github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+$(QUALITY_TOOLS_BIN)/govulncheck: tool = golang.org/x/vuln/cmd/govulncheck@v1.1.4
+$(QUALITY_TOOLS_BIN)/%: Makefile
+	GOBIN="$(abspath $(QUALITY_TOOLS_BIN))" go install $(tool)
+endif
 
 install-tools: quality-tools
 	@echo "==> Pinned repository-local quality tools are ready"
