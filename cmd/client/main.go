@@ -134,16 +134,31 @@ func runClientWorkflow(cfg *config.Config) error {
 		return fmt.Errorf("%sAuthentication failed: %w", clierrors.TerminalEmoji("❌ "), err)
 	}
 
-	created, err := ctrl.CreateTunnelWithRetry(
-		context.Background(), newCreateRequest(cfg, httpClient, bearer, csrf), ctrl.DefaultInUseRetry(), nil,
-	)
+	request := newCreateRequest(cfg, httpClient, bearer, csrf)
+	created, err := createForServing(context.Background(), cfg, request)
 	if err != nil {
-		if authErr := auth.MapCreateTunnelAuthError(err, bearer, cfg.TokenFromConfigFile, cfg.Protocol); authErr != nil {
-			return fmt.Errorf("%sAuthentication failed: %w", clierrors.TerminalEmoji("❌ "), authErr)
-		}
-		return withReservationHint(clierrors.HandleTunnelCreationError(err, cfg.ServerURL, cfg.Protocol, cfg.TargetAddr))
+		return err
 	}
+	// Keep the same interrupt context across replacement attempts so Ctrl+C
+	// also stops a client waiting for its reservation to become available.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return serveWithReservationRecovery(ctx, cfg, request, created)
+}
 
+func createForServing(ctx context.Context, cfg *config.Config, request *ctrl.CreateRequest) (*ctrl.CreatedTunnel, error) {
+	created, err := ctrl.CreateTunnelWithRetry(ctx, request, ctrl.DefaultInUseRetry(), nil)
+	if err != nil {
+		if authErr := auth.MapCreateTunnelAuthError(err, request.Bearer, cfg.TokenFromConfigFile, cfg.Protocol); authErr != nil {
+			return nil, fmt.Errorf("%sAuthentication failed: %w", clierrors.TerminalEmoji("❌ "), authErr)
+		}
+		return nil, withReservationHint(clierrors.HandleTunnelCreationError(err, cfg.ServerURL, cfg.Protocol, cfg.TargetAddr))
+	}
+	return created, nil
+}
+
+func serveCreatedTunnel(interruptCtx context.Context, cfg *config.Config, request *ctrl.CreateRequest, created *ctrl.CreatedTunnel) error {
+	httpClient, bearer, csrf := request.Client, request.Bearer, request.CSRF
 	tun := &created.TunnelResponse
 	guest := auth.TunnelLooksLikeGuest(auth.TunnelGuestSignals{IsGuest: tun.IsGuest, UserID: tun.UserID})
 	cleanup := createdTunnelCleanup(guest, func() {
@@ -166,14 +181,15 @@ func runClientWorkflow(cfg *config.Config) error {
 	ctrl.PrintTunnelInfo(cfg.ServerURL, tun)
 	loginUsed := strings.TrimSpace(cfg.Login) != "" && strings.TrimSpace(cfg.Password) != ""
 	ctrl.WarnGuestTunnelWithLogin(loginUsed, tun)
-	// Interrupts are intercepted only once the tunnel exists, so Ctrl+C during
-	// login or creation still stops the CLI at once.
-	interruptCtx, stopInterrupts := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stopInterrupts()
 	serveCtx, cancelServe := context.WithCancel(interruptCtx)
 	defer cancelServe()
 	terminal := ctrl.NewTerminalCoordinator(nil, cancelServe)
-	watchTunnel(serveCtx, terminal, &tunnelWatch{cfg: cfg, id: tun.ID, client: httpClient, bearer: bearer})
+	watch := &tunnelWatch{cfg: cfg, id: tun.ID, client: httpClient, bearer: bearer}
+	if request.URL != "" && !guest {
+		watch.reservedURL = tun.PublicURL
+		watch.ownerID = tun.UserID
+	}
+	watchTunnel(serveCtx, terminal, watch)
 	if config.IsUDPReverseMode(cfg) && cfg.Protocol == "udp" {
 		strategy := dp.NewStrategy(
 			strings.ToLower(cfg.DataPlane), cfg.ServerURL, tun.ID, authToken,
@@ -195,10 +211,12 @@ func incomingTunnel(cfg *config.Config, tun *ctrl.TunnelResponse, dpAuthToken st
 }
 
 type tunnelWatch struct {
-	cfg    *config.Config
-	id     string
-	client *http.Client
-	bearer string
+	cfg         *config.Config
+	id          string
+	client      *http.Client
+	bearer      string
+	reservedURL string
+	ownerID     int64
 }
 
 func watchTunnel(ctx context.Context, terminal *ctrl.TerminalCoordinator, watch *tunnelWatch) {
@@ -207,7 +225,11 @@ func watchTunnel(ctx context.Context, terminal *ctrl.TerminalCoordinator, watch 
 	if watch.client != nil && watch.client.Jar != nil && watch.bearer == "" {
 		go auth.RunSessionRenewal(ctx, watch.client, cfg.ServerURL)
 	}
-	go ctrl.RunFallbackLifecyclePollerWithReasonContext(ctx, watch.client, cfg.ServerURL, watch.id, watch.bearer, terminal.Signal, runtime.WatchInterval)
+	poll := ctrl.LifecyclePoll{
+		Client: watch.client, ServerURL: cfg.ServerURL, ID: watch.id, Bearer: watch.bearer,
+		ReservedURL: watch.reservedURL, OwnerID: watch.ownerID,
+	}
+	go poll.Run(ctx, terminal.Signal, runtime.WatchInterval)
 	if cfg.WatchWS {
 		go ctrl.RunLifecycleWatch(ctx, watch.client, cfg.ServerURL, watch.id, watch.bearer, runtime, terminal.Signal)
 	}

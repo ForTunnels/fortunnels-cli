@@ -26,6 +26,24 @@ const addressInUseNotice = "The address is in use by another session; waiting fo
 
 const createAttemptTimeout = 15 * time.Second
 
+// ErrReservationInactive ends the old transport before the CLI requests a
+// replacement through the normal authenticated, plan-checked create endpoint.
+var ErrReservationInactive = errors.New("tunnel is inactive, reconnecting to the reserved address")
+
+// The authenticated owner response omits user_id for non-admins. A public
+// existence check has no tunnel row at all and cannot trigger recovery.
+func (p *LifecyclePoll) canRecoverReservation(rows []TunnelResponse) bool {
+	if p.OwnerID <= 0 || p.ReservedURL == "" || p.ID == "" || len(rows) != 1 {
+		return false
+	}
+	return p.sameInactiveReservation(&rows[0])
+}
+
+func (p *LifecyclePoll) sameInactiveReservation(row *TunnelResponse) bool {
+	return row.ID == p.ID && (row.UserID == 0 || row.UserID == p.OwnerID) && !row.IsGuest && row.PublicURL == p.ReservedURL &&
+		row.Status == statusNotActive && (row.ExpiresAt.IsZero() || time.Now().Before(row.ExpiresAt))
+}
+
 // CreateRequest describes one tunnel creation call, including the optional
 // reserved address the tunnel must serve.
 type CreateRequest struct {
