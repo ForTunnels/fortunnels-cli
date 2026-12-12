@@ -1,0 +1,23 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "agents": {
+    "check": {
+      "mode": "subagent",
+      "description": "Run a known verification command and report its result.",
+      "model": "opencode/deepseek-v4.1-flash-free#medium"
+    },
+    "explore": {
+      "mode": "subagent",
+      "model": "openrouter/minimax/minimax-m4#high"
+    },
+    "general": {
+      "mode": "subagent",
+      "model": "opencode/deepseek-v4.1-flash-free#max"
+    },
+    "complex": {
+      "mode": "subagent",
+      "description": "Handle design, difficult debugging and changes spanning components.",
+      "model": "openrouter/minimax/minimax-m4#xhigh"
+    }
+  }
+}
