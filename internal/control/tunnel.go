@@ -20,7 +20,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/fortunnels/client/internal/serverorigin"
 	"github.com/fortunnels/client/internal/support"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
@@ -234,39 +233,35 @@ func rewriteIngressPublicURL(serverURL, publicURL string) string {
 // It keeps ctx values but not its cancellation, since cleanup usually runs after
 // the serve context is canceled.
 func DeleteTunnelWithClient(ctx context.Context, serverURL, tunnelID string, client *http.Client, bearer, csrf string) {
+	auth := requestAuth{client: client, bearer: bearer, csrf: csrf}
+	auth.deleteTunnel(ctx, serverURL, tunnelID, log.Default())
+}
+
+func (a requestAuth) deleteTunnel(ctx context.Context, serverURL, tunnelID string, out Output) {
 	if tunnelID == "" {
 		return
 	}
-	hc := client
-	if hc == nil {
-		hc = &http.Client{Timeout: 5 * time.Second}
-	}
-	log.Printf("[WARN] attempting cleanup of tunnel %s", tunnelID)
+	displayID := support.SanitizeTerminalText(tunnelID)
+	out.Printf("[WARN] attempting cleanup of tunnel %s", displayID)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	params := url.Values{}
 	params.Set("id", tunnelID)
 	req, err := http.NewRequestWithContext(ctx, "DELETE", serverURL+"/api/tunnels?"+params.Encode(), http.NoBody)
 	if err != nil {
-		log.Printf("[ERROR] cleanup failed tunnelID=%s: %v", tunnelID, err)
+		out.Printf("[ERROR] cleanup failed tunnelID=%s: %s", displayID, support.SanitizeTerminalText(err.Error()))
 		return
 	}
-	if strings.TrimSpace(bearer) != "" {
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(bearer))
-	}
-	if strings.TrimSpace(csrf) != "" {
-		req.Header.Set("X-CSRF-Token", strings.TrimSpace(csrf))
-	}
-	resp, err := hc.Do(req)
-	if requestErr := serverorigin.RedactRedirectError(err, hc.CheckRedirect != nil); requestErr != nil {
-		log.Printf("[ERROR] cleanup failed tunnelID=%s: %v", tunnelID, requestErr)
+	resp, err := a.do(req)
+	if err != nil {
+		out.Printf("[ERROR] cleanup failed tunnelID=%s: %s", displayID, support.SanitizeTerminalText(err.Error()))
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		log.Printf("[INFO] cleanup succeeded tunnelID=%s", tunnelID)
+		out.Printf("[INFO] cleanup succeeded tunnelID=%s", displayID)
 	} else {
-		log.Printf("[ERROR] cleanup failed tunnelID=%s status=%d", tunnelID, resp.StatusCode)
+		out.Printf("[ERROR] cleanup failed tunnelID=%s status=%d", displayID, resp.StatusCode)
 	}
 }
 

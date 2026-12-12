@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -41,4 +42,47 @@ func TestDeleteTunnelWithClientSkipsEmptyID(t *testing.T) {
 	DeleteTunnelWithClient(t.Context(), srv.URL, "", srv.Client(), "", "")
 
 	assert.Zero(t, calls)
+}
+
+func TestDeleteTunnelWithClientSanitizesLogsOnly(t *testing.T) {
+	const baseURL = "https://cleanup.example"
+	const prefix = "id[2J&+"
+	id := "id\r\n\x1b[2J\u009b\u202e\u2028&+" + strings.Repeat("x", 600)
+	display := prefix + strings.Repeat("x", 512-len(prefix))
+	for _, tt := range []struct {
+		name, serverURL string
+		status          int
+		result          string
+	}{
+		{"success", baseURL, http.StatusNoContent, "succeeded tunnelID=" + display},
+		{"HTTP failure", baseURL, http.StatusForbidden, "failed tunnelID=" + display + " status=403"},
+		{"transport failure", baseURL, 0, "failed tunnelID=" + display + ": "},
+		{"invalid URL", "://", 0, "failed tunnelID=" + display + ": "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs capturedOutput
+			var requestedID string
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requestedID = req.URL.Query().Get("id")
+				if tt.status == 0 {
+					return nil, context.DeadlineExceeded
+				}
+				return &http.Response{StatusCode: tt.status, Body: http.NoBody}, nil
+			})}
+			auth := requestAuth{client: client}
+			auth.deleteTunnel(t.Context(), tt.serverURL, id, &logs)
+
+			if tt.serverURL == baseURL {
+				require.Equal(t, id, requestedID)
+			} else {
+				require.Empty(t, requestedID)
+			}
+			require.Len(t, logs.lines, 2)
+			output := logs.text()
+			assert.False(t, strings.ContainsAny(output, "\r\n\x1b\u009b\u202e\u2028"))
+			assert.NotContains(t, output, strings.Repeat("x", 513), "HTTP errors can echo the request URL")
+			assert.Equal(t, "[WARN] attempting cleanup of tunnel "+display, logs.lines[0])
+			assert.Contains(t, logs.lines[1], tt.result)
+		})
+	}
 }
