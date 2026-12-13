@@ -26,7 +26,7 @@ var (
 // Returns an error for the caller to handle (e.g. main exits); does not call os.Exit.
 func HandleTunnelCreationError(err error, serverURL string, tunnelContext ...string) error {
 	protocol, target := tunnelCreationContext(tunnelContext)
-	if isAuthenticationRequired(err) && requiresSignedInAccount(protocol) {
+	if ServerGuidance(err) == "" && isAuthenticationRequired(err) && requiresSignedInAccount(protocol) {
 		return accountRequiredTunnelError(protocol, target, serverURL)
 	}
 	if !serverAnswered(err) && (IsConnRefused(err) || IsDialTimeout(err)) {
@@ -36,6 +36,16 @@ func HandleTunnelCreationError(err error, serverURL string, tunnelContext ...str
 		return fmt.Errorf("%sFailed to create tunnel: %w", TerminalEmoji("❌ "), err)
 	}
 	return fmt.Errorf("%sFailed to create tunnel: %w", TerminalEmoji("❌ "), errUnknownTunnelCreation)
+}
+
+// ServerGuidance reads a structured hint without parsing human-facing messages.
+func ServerGuidance(err error) string {
+	type guidedError interface{ ServerGuidance() string }
+	var guided guidedError
+	if errors.As(err, &guided) {
+		return guided.ServerGuidance()
+	}
+	return ""
 }
 
 // serverAnswered reports whether err carries an HTTP status. The server was
@@ -132,10 +142,13 @@ func TerminalEmoji(prefix string) string {
 // before it is printed, so a server cannot forge CLI output lines, move the
 // cursor or visually reorder text.
 func SanitizeTerminalText(value string) string {
+	const maxRunes = 512
+	remaining := maxRunes
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+		if remaining == 0 || unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == '\u2028' || r == '\u2029' {
 			return -1
 		}
+		remaining--
 		return r
 	}, value)
 }

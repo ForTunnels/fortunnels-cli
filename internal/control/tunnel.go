@@ -20,7 +20,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/fortunnels/client/internal/serverorigin"
 	"github.com/fortunnels/client/internal/support"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
@@ -32,7 +31,8 @@ type TunnelResponse = protocolv1.Tunnel
 // or detail requests.
 type CreatedTunnel struct {
 	TunnelResponse
-	DPAuth string `json:"dp_auth,omitempty"`
+	DPAuth   string `json:"dp_auth,omitempty"`
+	Guidance string `json:"-"`
 }
 
 const maxTunnelErrorBodyBytes = 64 << 10
@@ -44,21 +44,28 @@ const maxTunnelResponseBytes = 1 << 20
 // TunnelCreateError preserves the safe structured server error contract while
 // keeping legacy status/body responses compatible.
 type TunnelCreateError struct {
-	Status  int
-	Code    string
-	Message string
-	Quota   string
+	Status   int
+	Code     string
+	Message  string
+	Quota    string
+	Guidance string
 }
 
 func (e *TunnelCreateError) Error() string {
 	if e == nil {
 		return "tunnel creation failed"
 	}
+	if e.Guidance != "" {
+		return fmt.Sprintf("server returned status %d: %s", e.Status, e.Guidance)
+	}
 	if e.Message != "" {
 		return fmt.Sprintf("server returned status %d: %s", e.Status, e.Message)
 	}
 	return fmt.Sprintf("server returned status %d", e.Status)
 }
+
+// ServerGuidance supplies optional safe text for credential rejection and hint selection.
+func (e *TunnelCreateError) ServerGuidance() string { return e.Guidance }
 
 func (e *TunnelCreateError) ErrorCode() string { return e.Code }
 func (e *TunnelCreateError) HTTPStatus() int   { return e.Status }
@@ -139,26 +146,34 @@ func createTunnelRequest(ctx context.Context, input *CreateRequest) (*CreatedTun
 		return nil, decodeTunnelCreateError(resp.StatusCode, bodyBytes)
 	}
 
-	var tunnel CreatedTunnel
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTunnelResponseBytes)).Decode(&tunnel); err != nil {
+	var result struct {
+		CreatedTunnel
+		RawGuidance json.RawMessage `json:"guidance"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTunnelResponseBytes)).Decode(&result); err != nil {
 		return nil, err
 	}
 
-	return &tunnel, nil
+	result.Guidance = support.ServerText(result.RawGuidance)
+	return &result.CreatedTunnel, nil
 }
 
 func decodeTunnelCreateError(status int, body []byte) error {
-	var apiErr protocolv1.APIError
+	var apiErr struct {
+		protocolv1.APIError
+		RawGuidance json.RawMessage `json:"guidance"`
+	}
 	if json.Unmarshal(body, &apiErr) == nil {
 		message := apiErr.Message
 		if message == "" {
 			message = apiErr.Error
 		}
 		return &TunnelCreateError{
-			Status:  status,
-			Code:    support.SanitizeTerminalText(apiErr.Code),
-			Message: truncateErrorBody(support.SanitizeTerminalText(message)),
-			Quota:   support.SanitizeTerminalText(apiErr.Quota),
+			Status:   status,
+			Code:     support.SanitizeTerminalText(apiErr.Code),
+			Message:  truncateErrorBody(support.SanitizeTerminalText(message)),
+			Quota:    support.SanitizeTerminalText(apiErr.Quota),
+			Guidance: support.ServerText(apiErr.RawGuidance),
 		}
 	}
 	return &TunnelCreateError{Status: status, Message: truncateErrorBody(support.SanitizeTerminalText(strings.TrimSpace(string(body))))}
@@ -218,39 +233,35 @@ func rewriteIngressPublicURL(serverURL, publicURL string) string {
 // It keeps ctx values but not its cancellation, since cleanup usually runs after
 // the serve context is canceled.
 func DeleteTunnelWithClient(ctx context.Context, serverURL, tunnelID string, client *http.Client, bearer, csrf string) {
+	auth := requestAuth{client: client, bearer: bearer, csrf: csrf}
+	auth.deleteTunnel(ctx, serverURL, tunnelID, log.Default())
+}
+
+func (a requestAuth) deleteTunnel(ctx context.Context, serverURL, tunnelID string, out Output) {
 	if tunnelID == "" {
 		return
 	}
-	hc := client
-	if hc == nil {
-		hc = &http.Client{Timeout: 5 * time.Second}
-	}
-	log.Printf("[WARN] attempting cleanup of tunnel %s", tunnelID)
+	displayID := support.SanitizeTerminalText(tunnelID)
+	out.Printf("[WARN] attempting cleanup of tunnel %s", displayID)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	params := url.Values{}
 	params.Set("id", tunnelID)
 	req, err := http.NewRequestWithContext(ctx, "DELETE", serverURL+"/api/tunnels?"+params.Encode(), http.NoBody)
 	if err != nil {
-		log.Printf("[ERROR] cleanup failed tunnelID=%s: %v", tunnelID, err)
+		out.Printf("[ERROR] cleanup failed tunnelID=%s: %s", displayID, support.SanitizeTerminalText(err.Error()))
 		return
 	}
-	if strings.TrimSpace(bearer) != "" {
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(bearer))
-	}
-	if strings.TrimSpace(csrf) != "" {
-		req.Header.Set("X-CSRF-Token", strings.TrimSpace(csrf))
-	}
-	resp, err := hc.Do(req)
-	if requestErr := serverorigin.RedactRedirectError(err, hc.CheckRedirect != nil); requestErr != nil {
-		log.Printf("[ERROR] cleanup failed tunnelID=%s: %v", tunnelID, requestErr)
+	resp, err := a.do(req)
+	if err != nil {
+		out.Printf("[ERROR] cleanup failed tunnelID=%s: %s", displayID, support.SanitizeTerminalText(err.Error()))
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		log.Printf("[INFO] cleanup succeeded tunnelID=%s", tunnelID)
+		out.Printf("[INFO] cleanup succeeded tunnelID=%s", displayID)
 	} else {
-		log.Printf("[ERROR] cleanup failed tunnelID=%s status=%d", tunnelID, resp.StatusCode)
+		out.Printf("[ERROR] cleanup failed tunnelID=%s status=%d", displayID, resp.StatusCode)
 	}
 }
 
@@ -261,6 +272,12 @@ func PrintTunnelInfo(serverURL string, tunnel *TunnelResponse) {
 }
 
 func PrintTunnelInfoWithOutput(out Output, serverURL string, tunnel *TunnelResponse) {
+	PrintCreatedTunnel(out, serverURL, &CreatedTunnel{TunnelResponse: *tunnel})
+}
+
+// PrintCreatedTunnel prefers a server guest notice to locally composed advice.
+func PrintCreatedTunnel(out Output, serverURL string, created *CreatedTunnel) {
+	tunnel := &created.TunnelResponse
 	if out == nil {
 		out = StdOutput{}
 	}
@@ -269,6 +286,10 @@ func PrintTunnelInfoWithOutput(out Output, serverURL string, tunnel *TunnelRespo
 	out.Printf("%sTunnel ID: %s\n", support.TerminalEmoji("🆔 "), support.SanitizeTerminalText(tunnel.ID))
 	out.Printf("%sStatus: %s\n", support.TerminalEmoji("📊 "), support.SanitizeTerminalText(tunnel.Status))
 	if tunnel.IsGuest {
+		if created.Guidance != "" {
+			out.Printf("%s%s\n", support.TerminalEmoji("ℹ️ "), created.Guidance)
+			return
+		}
 		out.Printf(
 			"%sГостевой туннель: срок жизни до %s%s.\n", support.TerminalEmoji("ℹ️ "),
 			tunnel.ExpiresAt.Local().Format("2006-01-02 15:04:05"),

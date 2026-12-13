@@ -37,6 +37,7 @@ func logDebug(format string, args ...any) {
 type Watcher struct {
 	out        Output
 	onTerminal func(error)
+	tunnelID   string
 }
 
 func NewWatcher(out Output) *Watcher {
@@ -63,6 +64,7 @@ func RunLifecycleWatch(
 	onTerminal func(error),
 ) {
 	w := NewLifecycleWatcher(nil, onTerminal)
+	w.tunnelID = tunnelID
 	runLifecycleRetries(ctx, func(ctx context.Context) lifecycleAttemptResult {
 		return w.lifecycleWatchAttempt(ctx, httpClient, serverURL, tunnelID, bearer, runtime)
 	}, waitLifecycleRetry)
@@ -380,40 +382,26 @@ func (w *Watcher) handleControlMessage(
 	switch msg.Type {
 	case protocolv1.MessageTypePong:
 		w.out.Printf("%sPing received at %s\n", support.TerminalEmoji("💓 "), time.Now().Format("15:04:05"))
-	case protocolv1.EventTunnelClosed:
-		payload := decodeTunnelClosePayload(msg)
-		reason := payload.Reason
-		logDebug("tunnel_closed reason=%s", support.SanitizeTerminalText(reason))
-		var terminalErr error
-		if reason == protocolv1.ReasonMonthlyTraffic {
-			terminalErr = TrafficQuotaErrorFromLifecycle(payload)
-		} else {
-			terminalErr = newTunnelRemovedError()
+	case protocolv1.EventTunnelClosed, protocolv1.EventTunnelUpdated:
+		payload, ok := decodeLifecyclePayload(msg, w.tunnelID)
+		if !ok {
+			return false
 		}
-		if w.onTerminal != nil {
-			w.onTerminal(terminalErr)
-		} else {
-			w.out.Println(terminalErr.Error())
-		}
-		doneOnce.Do(func() { close(done) })
-		return true
-	case protocolv1.EventTunnelUpdated:
-		var payload protocolv1.LifecycleEventPayload
-		if err := msg.DecodePayload(&payload); err == nil {
-			if payload.Status == StatusExpired {
-				if w.onTerminal != nil {
-					w.onTerminal(newTunnelRemovedError())
-				} else {
-					w.out.Println(MsgTunnelRemovedExiting)
-				}
-				doneOnce.Do(func() { close(done) })
-				return true
+		if support.TerminalEvent(msg.Type, &payload) {
+			logDebug("terminal event reason=%s", support.SanitizeTerminalText(payload.Reason))
+			terminalErr := LifecycleError(&payload)
+			if w.onTerminal != nil {
+				w.onTerminal(terminalErr)
+			} else {
+				w.out.Println(terminalErr.Error())
 			}
-			if payload.Status != "" && (lastStatus == nil || *lastStatus != payload.Status) {
-				w.printTunnelStatusChange(payload.Status)
-				if lastStatus != nil {
-					*lastStatus = payload.Status
-				}
+			doneOnce.Do(func() { close(done) })
+			return true
+		}
+		if payload.Status != "" && (lastStatus == nil || *lastStatus != payload.Status) {
+			w.printTunnelStatusChange(payload.Status)
+			if lastStatus != nil {
+				*lastStatus = payload.Status
 			}
 		}
 	case protocolv1.MessageTypeSubscribed:
@@ -431,15 +419,13 @@ func (w *Watcher) handleControlMessage(
 	return false
 }
 
-func decodeTunnelClosePayload(msg protocolv1.Envelope) protocolv1.LifecycleEventPayload {
-	var payload protocolv1.LifecycleEventPayload
-	if err := msg.DecodePayload(&payload); err != nil {
-		logDebug("decode tunnel_closed payload: %v", err)
+func decodeLifecyclePayload(msg protocolv1.Envelope, id string) (protocolv1.LifecycleEventPayload, bool) {
+	var record support.LifecycleRecord
+	if err := msg.DecodePayload(&record); err != nil {
+		return protocolv1.LifecycleEventPayload{}, false
 	}
-	if payload.Reason == "" {
-		payload.Reason = protocolv1.ReasonUnknown
-	}
-	return payload
+	record.Event = msg.Type
+	return record.ForTunnel(id)
 }
 
 func notifyAckReceived(ackCh chan<- struct{}) {

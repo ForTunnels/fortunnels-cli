@@ -10,7 +10,10 @@ import (
 	"strings"
 
 	"github.com/fortunnels/client/internal/config"
+	"github.com/fortunnels/client/internal/support"
 )
+
+var errCredentialRejected = errors.New("not accepted by the server")
 
 // MapCreateTunnelAuthError returns a friendly error when tunnel create failed because
 // the server rejected a non-empty bearer credential (401).
@@ -20,6 +23,12 @@ func MapCreateTunnelAuthError(createErr error, bearer string, fromConfigFile boo
 	}
 	if !isUnauthorizedTunnelCreateError(createErr) {
 		return nil
+	}
+	if guidance := support.ServerGuidance(createErr); guidance != "" {
+		if fromConfigFile {
+			return fmt.Errorf("saved credentials in %s were %w: %s", configPathHint(), errCredentialRejected, guidance)
+		}
+		return fmt.Errorf("bearer token from --token or FORTUNNELS_TOKEN was %w: %s", errCredentialRejected, guidance)
 	}
 	return errBearerRejectedAsGuest(fromConfigFile, firstProtocol(protocol))
 }

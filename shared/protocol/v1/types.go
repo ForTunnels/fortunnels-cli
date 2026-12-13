@@ -198,6 +198,8 @@ type TunnelPatchRequest struct {
 // Count is the number of tunnels in this JSON payload (current page size).
 // Total is the total row count for the list scope (admin global, user-owned, or guest); set for all paginated GET /api/tunnels lists.
 type TunnelListResponse struct {
+	// Outcome is present only for a single tunnel lookup.
+	Outcome *LifecycleOutcome `json:"outcome,omitempty"`
 	// Exists must serialize when false (no omitempty) so GET /api/tunnels?id=... can signal not found.
 	Exists  bool     `json:"exists"`
 	Status  string   `json:"status,omitempty"`
@@ -245,18 +247,33 @@ type ErrorPayload struct {
 
 // APIError is the bounded JSON error contract used by control-plane endpoints.
 type APIError struct {
-	Error   string `json:"error,omitempty"`
-	Code    string `json:"code,omitempty"`
+	Guidance string `json:"guidance,omitempty"`
+	Error    string `json:"error,omitempty"`
+	Code     string `json:"code,omitempty"`
+	Message  string `json:"message,omitempty"`
+	Quota    string `json:"quota,omitempty"`
+}
+
+const (
+	ActionContinue  = "continue"
+	ActionStopOK    = "stop_ok"
+	ActionStopError = "stop_error"
+)
+
+// LifecycleOutcome tells a serving client whether to keep running or exit.
+// Message is optional plain text for the operator.
+type LifecycleOutcome struct {
+	Action  string `json:"action"`
 	Message string `json:"message,omitempty"`
-	Quota   string `json:"quota,omitempty"`
 }
 
 type LifecycleEventPayload struct {
-	TunnelID  string     `json:"tunnel_id"`
-	Status    string     `json:"status,omitempty"`
-	PublicURL string     `json:"public_url,omitempty"`
-	Reason    string     `json:"reason,omitempty"`
-	ResetAt   *time.Time `json:"reset_at,omitempty"`
+	Outcome   *LifecycleOutcome `json:"outcome,omitempty"`
+	TunnelID  string            `json:"tunnel_id"`
+	Status    string            `json:"status,omitempty"`
+	PublicURL string            `json:"public_url,omitempty"`
+	Reason    string            `json:"reason,omitempty"`
+	ResetAt   *time.Time        `json:"reset_at,omitempty"`
 }
 
 func BuildTunnelUpdatedPayload(tunnelID, status, publicURL string) LifecycleEventPayload {

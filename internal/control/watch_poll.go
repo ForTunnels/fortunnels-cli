@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/fortunnels/client/internal/serverorigin"
+	"github.com/fortunnels/client/internal/support"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
@@ -63,14 +64,31 @@ func (p *LifecyclePoll) check(parent context.Context) pollResult {
 // Quota exhaustion, deletion and expiry always take priority over recovery.
 func (p *LifecyclePoll) decode(body io.Reader) pollResult {
 	result := pollResult{statusCode: http.StatusOK}
-	var payload protocolv1.TunnelListResponse
-	if err := json.NewDecoder(io.LimitReader(body, maxTunnelResponseBytes)).Decode(&payload); err != nil {
+	var wire struct {
+		protocolv1.TunnelListResponse
+		RawOutcome json.RawMessage `json:"outcome"`
+	}
+	if err := json.NewDecoder(io.LimitReader(body, maxTunnelResponseBytes)).Decode(&wire); err != nil {
 		return result
 	}
+	payload := wire.TunnelListResponse
+	for i := range payload.Tunnels {
+		if id := payload.Tunnels[i].ID; p.ID != "" && id != "" && id != p.ID {
+			return result
+		}
+	}
 	result.status = tunnelStatusFromPayload(payload)
-	result.reason = trafficQuotaErrorFromPayload(payload, p.ID)
-	result.terminal = result.reason != nil || !payload.Exists || result.status == StatusExpired
-	if !result.terminal && result.status == statusNotActive && p.canRecoverReservation(payload.Tunnels) {
+	outcome := support.DecodeOutcome(wire.RawOutcome, false)
+	if outcome == nil {
+		result.reason = trafficQuotaErrorFromPayload(payload, p.ID)
+		result.terminal = result.reason != nil || !payload.Exists || result.status == StatusExpired
+	} else if outcome.Action != protocolv1.ActionContinue {
+		result.terminal = true
+		result.reason = terminalOutcome(outcome)
+	}
+
+	// Continuing an inactive reserved address requires a replacement session.
+	if !result.terminal && payload.Exists && result.status == statusNotActive && p.canRecoverReservation(payload.Tunnels) {
 		result.terminal = true
 		result.reason = ErrReservationInactive
 	}

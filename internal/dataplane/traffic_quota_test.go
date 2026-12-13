@@ -22,9 +22,9 @@ func TestTrafficQuota_InBandFlatLifecyclePayload(t *testing.T) {
 	resetAt := "2026-10-01T00:00:00Z"
 	wire := `{"event":"tunnel_closed","tunnel_id":"tunnel-1","reason":"monthly_traffic","reset_at":"` + resetAt + `"}` + "\n"
 	received := make(chan protocolv1.LifecycleEventPayload, 1)
-	readLifecycleControlStream(strings.NewReader(wire), func(payload protocolv1.LifecycleEventPayload) {
+	readLifecycleControlStream(strings.NewReader(wire), lifecycleSetup{handler: func(payload protocolv1.LifecycleEventPayload) {
 		received <- payload
-	})
+	}})
 
 	payload := <-received
 	require.Equal(t, protocolv1.ReasonMonthlyTraffic, payload.Reason)
@@ -100,4 +100,27 @@ func TestTrafficQuota_TransportCancellationStopsReconnectDial(t *testing.T) {
 	}
 	time.Sleep(100 * time.Millisecond)
 	require.Equal(t, int32(1), attempts.Load(), "quota cancellation must not start another dial")
+}
+
+func TestLifecycleOutcomeFlatEvents(t *testing.T) {
+	const frames = `{"event":"tunnel_closed","tunnel_id":"other","outcome":{"action":"stop_ok"}}
+{"event":"unrelated","tunnel_id":"t","outcome":{"action":"stop_error"}}
+{"event":"tunnel_updated","tunnel_id":"t","status":"expired","outcome":{"action":"continue"}}
+{"event":"tunnel_updated","tunnel_id":"t","reason":"future","outcome":{"action":"stop_error","message":"new reason"}}
+{"event":"tunnel_closed","tunnel_id":"t","reason":"late"}
+`
+	var events []protocolv1.LifecycleEventPayload
+	setup := lifecycleSetup{tunnelID: "t", handler: func(payload protocolv1.LifecycleEventPayload) {
+		events = append(events, payload)
+	}}
+	readLifecycleControlStream(strings.NewReader(frames), setup)
+	require.Len(t, events, 1)
+	require.Equal(t, "future", events[0].Reason)
+	require.Equal(t, &protocolv1.LifecycleOutcome{Action: protocolv1.ActionStopError, Message: "new reason"}, events[0].Outcome)
+
+	const legacy = `{"event":"tunnel_closed","tunnel_id":"t","reason":"monthly_traffic","outcome":{"action":5}}`
+	readLifecycleControlStream(strings.NewReader(legacy+"\n"), setup)
+	require.Len(t, events, 2)
+	require.Nil(t, events[1].Outcome)
+	require.Equal(t, protocolv1.ReasonMonthlyTraffic, events[1].Reason)
 }

@@ -108,3 +108,27 @@ func TestPrintTunnelInfo_GuestHintSkippedForUnparsableServerURL(t *testing.T) {
 func TestGuestSignupHint_KeepsCustomHostAndPort(t *testing.T) {
 	assert.Equal(t, "http://127.0.0.1:8080/?register=1", guestSignupHint("http://127.0.0.1:8080"))
 }
+
+func TestCreateGuestGuidance(t *testing.T) {
+	for _, tc := range []struct{ field, want string }{
+		{`"new %s\n\u001b\u202e\u2028advice"`, "new %s"},
+		{`null`, "Гостевой туннель"},
+		{`[]`, "Гостевой туннель"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprintf(w, `{"id":"t","is_guest":true,"dp_auth":"issued","guidance":%s}`, tc.field)
+		}))
+		t.Cleanup(server.Close)
+		created, err := CreateTunnelWithClient(server.URL, "localhost:3000", "http", "", server.Client(), "", "")
+		require.NoError(t, err)
+		require.Equal(t, "issued", created.DPAuth)
+		out := &capturedOutput{}
+		PrintCreatedTunnel(out, server.URL, created)
+		require.Equal(t, 1, strings.Count(out.text(), tc.want))
+		require.Equal(t, created.Guidance == "", strings.Contains(out.text(), "?register=1"))
+		require.NotContains(t, out.text(), string(rune(27)))
+		require.NotContains(t, out.text(), "\u202e")
+		require.NotContains(t, out.text(), "\u2028")
+	}
+}

@@ -178,7 +178,7 @@ func serveCreatedTunnel(interruptCtx context.Context, cfg *config.Config, reques
 		PSK: cfg.PSK, Encrypt: enc.Enabled,
 	})
 
-	ctrl.PrintTunnelInfo(cfg.ServerURL, tun)
+	ctrl.PrintCreatedTunnel(nil, cfg.ServerURL, created)
 	loginUsed := strings.TrimSpace(cfg.Login) != "" && strings.TrimSpace(cfg.Password) != ""
 	ctrl.WarnGuestTunnelWithLogin(loginUsed, tun)
 	serveCtx, cancelServe := context.WithCancel(interruptCtx)
@@ -338,8 +338,7 @@ func finishInterrupted(terminal *ctrl.TerminalCoordinator, exit serveExit) error
 
 func lifecycleSignal(terminal *ctrl.TerminalCoordinator) func(protocolv1.LifecycleEventPayload) {
 	return func(payload protocolv1.LifecycleEventPayload) {
-		err := ctrl.TrafficQuotaErrorFromLifecycle(payload)
-		terminal.Signal(err)
+		terminal.Signal(ctrl.LifecycleError(&payload))
 	}
 }
 

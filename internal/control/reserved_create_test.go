@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,6 +29,9 @@ func TestReservedRecoveryRequiresMatchingInactiveTunnel(t *testing.T) {
 		want bool
 	}{
 		{name: "lost session", want: true},
+		{name: "continue serving reservation", edit: func(r *protocolv1.TunnelListResponse) {
+			r.Outcome = &protocolv1.LifecycleOutcome{Action: protocolv1.ActionContinue}
+		}, want: true},
 		{name: "owner response omits user id", edit: func(r *protocolv1.TunnelListResponse) { r.Tunnels[0].UserID = 0 }, want: true},
 		{name: "paused", edit: func(r *protocolv1.TunnelListResponse) { r.Tunnels[0].Status = statusPaused }},
 		{name: "active", edit: func(r *protocolv1.TunnelListResponse) { r.Tunnels[0].Status = statusActive }},
@@ -64,6 +68,16 @@ func TestReservedRecoveryRequiresMatchingInactiveTunnel(t *testing.T) {
 			require.NoError(t, p.check(t.Context()).reason, "an ordinary tunnel must not request a replacement")
 		})
 	}
+}
+
+func TestServerStopPreventsReservationRecovery(t *testing.T) {
+	p := LifecyclePoll{ID: "old", OwnerID: 8, ReservedURL: "https://shop.example"}
+	result := p.decode(strings.NewReader(`{
+		"exists":true,"tunnels":[{"id":"old","status":"not active","public_url":"https://shop.example","user_id":8}],
+		"outcome":{"action":"stop_error","message":"quota reached"}
+	}`))
+	require.True(t, result.terminal)
+	require.EqualError(t, result.reason, "quota reached")
 }
 
 func TestCreateTunnel_ReportsOnlyValidBuildVersions(t *testing.T) {

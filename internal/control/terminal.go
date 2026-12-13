@@ -31,11 +31,11 @@ type reportedTerminalError struct {
 	cause error
 }
 
-type tunnelRemovedError struct{}
+type tunnelRemovedError struct{ message string }
 
-func (tunnelRemovedError) Error() string { return MsgTunnelRemovedExiting }
+func (e tunnelRemovedError) Error() string { return e.message }
 
-func newTunnelRemovedError() error { return tunnelRemovedError{} }
+func newTunnelRemovedError() error { return tunnelRemovedError{message: MsgTunnelRemovedExiting} }
 
 func (e *reportedTerminalError) Error() string { return e.cause.Error() }
 func (e *reportedTerminalError) Unwrap() error { return e.cause }
@@ -84,7 +84,7 @@ func (c *TerminalCoordinator) Err() error {
 }
 
 // ExitError preserves the successful command outcome for ordinary removal and
-// expiry while retaining a non-zero outcome for quota exhaustion.
+// expiry while retaining a non-zero outcome for server-reported failures.
 func (c *TerminalCoordinator) ExitError() error {
 	err := c.Err()
 	var removed tunnelRemovedError
@@ -99,9 +99,33 @@ func IsReportedTerminalError(err error) bool {
 	return errors.As(err, &reported)
 }
 
-func TrafficQuotaErrorFromLifecycle(payload protocolv1.LifecycleEventPayload) error {
+// terminalOutcome returns the exit result for a validated stop. Display text
+// is optional and cannot change whether the process succeeds.
+func terminalOutcome(outcome *protocolv1.LifecycleOutcome) error {
+	if outcome.Action == protocolv1.ActionStopOK {
+		if outcome.Message == "" {
+			return newTunnelRemovedError()
+		}
+		return tunnelRemovedError{message: outcome.Message}
+	}
+	if outcome.Message == "" {
+		return terminalFailureError("Tunnel stopped with an error. Exiting.")
+	}
+	return terminalFailureError(outcome.Message)
+}
+
+type terminalFailureError string
+
+func (e terminalFailureError) Error() string { return string(e) }
+
+// LifecycleError translates a terminal event from either push channel into
+// the same result as a terminal status poll. Old peers only provide a reason.
+func LifecycleError(payload *protocolv1.LifecycleEventPayload) error {
+	if payload.Outcome != nil {
+		return terminalOutcome(payload.Outcome)
+	}
 	if payload.Reason != protocolv1.ReasonMonthlyTraffic {
-		return nil
+		return newTunnelRemovedError()
 	}
 	resetAt := time.Time{}
 	if payload.ResetAt != nil {

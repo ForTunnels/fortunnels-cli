@@ -38,7 +38,7 @@ func (m *Manager) dialSession(ctx context.Context, settings config.RuntimeSettin
 		return websocketDialResult{}, errInvalidWebsocketURL
 	}
 	return dialSessionWithHeaders(ctx, wsURL, settings, &websocketSessionSetup{
-		headers: headers, lifecycle: lifecycleSetup{handler: handler},
+		headers: headers, lifecycle: lifecycleSetup{handler: handler, tunnelID: m.endpoint.tunnelID},
 	})
 }
 

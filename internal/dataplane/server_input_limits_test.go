@@ -87,7 +87,7 @@ func TestReadLifecycleControlStream_EndsOnEndlessEvent(t *testing.T) {
 
 	go func() {
 		defer close(done)
-		readLifecycleControlStream(stream, func(protocolv1.LifecycleEventPayload) { called = true })
+		readLifecycleControlStream(stream, lifecycleSetup{handler: func(protocolv1.LifecycleEventPayload) { called = true }})
 	}()
 
 	select {

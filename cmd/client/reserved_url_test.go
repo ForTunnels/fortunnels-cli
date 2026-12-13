@@ -8,13 +8,16 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/fortunnels/client/internal/auth"
 	"github.com/fortunnels/client/internal/config"
 	ctrl "github.com/fortunnels/client/internal/control"
+	"github.com/fortunnels/client/internal/support"
 )
 
 func TestNewCreateRequestIncludesCLIBuildVersion(t *testing.T) {
@@ -77,4 +80,33 @@ func TestMain_URLErrorHintsSkipOtherErrors(t *testing.T) {
 	assert.Equal(t, plain, withReservationHint(plain))
 	assert.Equal(t, error(other), withReservationHint(other))
 	require.NoError(t, withReservationHint(nil))
+}
+
+func TestServerGuidanceReplacesLegacyHints(t *testing.T) {
+	for _, tc := range []struct {
+		code            string
+		status          int
+		bearer, context string
+	}{
+		{"quota_exceeded", 403, "", "403"},
+		{"authentication_required", 401, "", "401"},
+		{"authentication_required", 401, "bad", "saved credentials"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = fmt.Fprintf(w, `{"code":%q,"guidance":"new %%s advice","message":"old message"}`, tc.code)
+		}))
+		t.Cleanup(server.Close)
+		_, err := ctrl.CreateTunnelWithClient(server.URL, "localhost:5432", "tcp", "", server.Client(), tc.bearer, "")
+		require.Error(t, err)
+		got := auth.MapCreateTunnelAuthError(err, tc.bearer, true, "tcp")
+		if got == nil {
+			got = withReservationHint(support.HandleTunnelCreationError(err, server.URL, "tcp", "localhost:5432"))
+		}
+		require.ErrorContains(t, got, tc.context)
+		require.Equal(t, 1, strings.Count(got.Error(), "new %s advice"))
+		for _, duplicate := range []string{"guest mode", "Free account", "old message", "Hint:", "bad"} {
+			require.NotContains(t, got.Error(), duplicate)
+		}
+	}
 }
