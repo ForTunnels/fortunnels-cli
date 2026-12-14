@@ -63,7 +63,7 @@ func TestServeIncomingStream_RejectsDestinationOutsideTarget(t *testing.T) {
 		c.Close()
 	})
 	defer cleanup()
-	stream := &mockTCPReadWriteCloser{readData: []byte(`{"dst": "` + addr + `", "proto": "tcp"}` + "\n")}
+	stream := &mockReadWriteCloser{readData: []byte(`{"dst": "` + addr + `", "proto": "tcp"}` + "\n")}
 
 	err := serveIncomingStream(stream, &incomingPolicy{target: "10.0.0.5:80"})
 
@@ -227,7 +227,7 @@ func TestServeIncomingStream_EncryptedStreamKeepsHalfClose(t *testing.T) {
 }
 
 func TestServeIncomingUDPStream_RejectsDestinationOutsideTarget(t *testing.T) {
-	stream := &mockTCPReadWriteCloser{readData: []byte(`{"dst": "10.255.255.1:9", "proto": "udp"}` + "\n")}
+	stream := &mockReadWriteCloser{readData: []byte(`{"dst": "10.255.255.1:9", "proto": "udp"}` + "\n")}
 
 	err := serveIncomingUDPStream(stream, &incomingPolicy{target: "127.0.0.1:9"})
 
@@ -249,7 +249,7 @@ func exerciseIncomingNegotiation(t *testing.T, line string, enc config.Encryptio
 		n = got
 		return nil, errNegotiationCaptured
 	}
-	stream := &mockTCPReadWriteCloser{readData: []byte("  " + line + " \n")}
+	stream := &mockReadWriteCloser{readData: []byte("  " + line + " \n")}
 	err := serveIncomingStream(stream, &incomingPolicy{target: "127.0.0.1:8000", enc: enc})
 	if enc.Enabled {
 		require.ErrorIs(t, err, errNegotiationCaptured)
@@ -294,7 +294,7 @@ func assertIncomingSetupRefused(t *testing.T, line string, enc config.Encryption
 		t.Fatal("backend dialed before negotiation rejection")
 		return nil, errNegotiationCaptured
 	}
-	stream := &mockTCPReadWriteCloser{readData: []byte(line + "\n")}
+	stream := &mockReadWriteCloser{readData: []byte(line + "\n")}
 	err := serveIncomingStream(stream, &incomingPolicy{target: "127.0.0.1:8000", enc: enc})
 	require.Error(t, err)
 	require.True(t, stream.closed)
@@ -336,7 +336,7 @@ func TestServeIncomingUDPStream_PassesNoNegotiation(t *testing.T) {
 		require.Nil(t, n)
 		return nil, errNegotiationCaptured
 	}
-	stream := &mockTCPReadWriteCloser{readData: []byte("{\"dst\":\"127.0.0.1:8000\",\"proto\":\"udp\"}\n")}
+	stream := &mockReadWriteCloser{readData: []byte("{\"dst\":\"127.0.0.1:8000\",\"proto\":\"udp\"}\n")}
 	err := serveIncomingUDPStream(stream, &incomingPolicy{target: "127.0.0.1:8000"})
 	require.ErrorIs(t, err, errNegotiationCaptured)
 	require.True(t, called)

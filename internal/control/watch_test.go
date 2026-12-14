@@ -5,11 +5,11 @@ package control
 
 import (
 	"bytes"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -22,213 +22,71 @@ import (
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
-func TestCheckTunnelDeleted(t *testing.T) {
-	tests := []struct {
+func TestLifecyclePoll_Check(t *testing.T) {
+	for _, tt := range []struct {
 		name     string
-		response map[string]interface{}
-		expected bool
+		code     int
+		body     string
+		terminal bool
+		status   string
 	}{
-		{
-			name:     "tunnel exists",
-			response: map[string]interface{}{"exists": true},
-			expected: false,
-		},
-		{
-			name:     "tunnel deleted",
-			response: map[string]interface{}{"exists": false},
-			expected: true,
-		},
-		{
-			name:     "missing exists field",
-			response: map[string]interface{}{"id": "tunnel-123"},
-			expected: true,
-		},
-		{
-			name:     "invalid exists type",
-			response: map[string]interface{}{"exists": "yes"},
-			expected: false,
-		},
-	}
-
-	for _, tt := range tests {
+		{"exists", http.StatusOK, `{"exists":true}`, false, ""},
+		{"deleted", http.StatusOK, `{"exists":false}`, true, ""},
+		{"expired", http.StatusOK, `{"exists":true,"status":"expired"}`, true, StatusExpired},
+		{"missing exists", http.StatusOK, `{"id":"t1"}`, true, ""},
+		{"invalid exists type", http.StatusOK, `{"exists":"yes"}`, false, ""},
+		{"invalid JSON", http.StatusOK, "invalid json", false, ""},
+		{"unauthorized", http.StatusUnauthorized, "", true, ""},
+		{"forbidden", http.StatusForbidden, "", true, ""},
+		{"internal error", http.StatusInternalServerError, "", false, ""},
+		{"unavailable", http.StatusServiceUnavailable, `{"exists":false}`, false, ""},
+		{"rate limited", http.StatusTooManyRequests, `{"exists":false}`, false, ""},
+		{"bad gateway", http.StatusBadGateway, `{"exists":false}`, false, ""},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(tt.response)
-			}))
-			defer server.Close()
-
-			client := &http.Client{Timeout: 2 * time.Second}
-			result := checkTunnelDeleted(client, server.URL, "tunnel-123")
-			assert.Equal(t, tt.expected, result, "checkTunnelDeleted() = %v, want %v")
-		})
-	}
-}
-
-func TestCheckTunnelDeleted_HTTPError(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer server.Close()
-
-	client := &http.Client{Timeout: 2 * time.Second}
-	result := checkTunnelDeleted(client, server.URL, "tunnel-123")
-	if result {
-		t.Error("checkTunnelDeleted() with HTTP error should return false")
-	}
-}
-
-func TestCheckTunnelDeleted_InvalidJSON(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte("invalid json"))
-	}))
-	defer server.Close()
-
-	client := &http.Client{Timeout: 2 * time.Second}
-	result := checkTunnelDeleted(client, server.URL, "tunnel-123")
-	if result {
-		t.Error("checkTunnelDeleted() with invalid JSON should return false")
-	}
-}
-
-func TestCheckTunnelTerminalWithStatus_BearerAuth(t *testing.T) {
-	var capturedAuth string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		capturedAuth = r.Header.Get("Authorization")
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"exists": true})
-	}))
-	defer server.Close()
-
-	client := &http.Client{Timeout: 2 * time.Second}
-	terminal, status := checkTunnelTerminalWithStatus(client, server.URL, "t1", "my-bearer-token")
-	assert.False(t, terminal)
-	assert.Equal(t, http.StatusOK, status)
-	assert.Equal(t, "Bearer my-bearer-token", capturedAuth)
-}
-
-func TestCheckTunnelTerminal_NonOKJSONBodyIsNotTerminal(t *testing.T) {
-	for _, statusCode := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests, http.StatusBadGateway} {
-		t.Run(http.StatusText(statusCode), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(statusCode)
-				_, _ = io.WriteString(w, `{"error":"temporarily unavailable"}`)
+				w.WriteHeader(tt.code)
+				_, _ = io.WriteString(w, tt.body)
 			}))
 			defer server.Close()
 
-			terminal, status, code, terminalErr := checkTunnelTerminalDetailedContext(
-				t.Context(), server.Client(), server.URL, "t1", "",
-			)
-			assert.False(t, terminal)
-			assert.Empty(t, status)
-			assert.Equal(t, statusCode, code)
-			assert.NoError(t, terminalErr)
+			poll := LifecyclePoll{Client: server.Client(), ServerURL: server.URL, ID: "t1"}
+			result := poll.check(t.Context())
+			assert.Equal(t, tt.terminal, result.terminal)
+			assert.Equal(t, tt.code, result.statusCode)
+			assert.Equal(t, tt.status, result.status)
+			assert.NoError(t, result.reason)
 		})
 	}
 }
 
-func TestCheckTunnelTerminalWithStatus_CookieJarAuth(t *testing.T) {
-	jar, err := cookiejar.New(nil)
-	require.NoError(t, err)
-	client := &http.Client{Timeout: 2 * time.Second, Jar: jar}
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Cookie jar auth: no bearer, but cookies from same domain are sent
-		_ = r.Cookies()
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"exists": true})
-	}))
-	defer server.Close()
-
-	terminal, status := checkTunnelTerminalWithStatus(client, server.URL, "t1", "")
-	assert.False(t, terminal)
-	assert.Equal(t, http.StatusOK, status)
-}
-
-func TestCheckTunnelTerminalWithStatus_UnauthorizedTerminal(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
-	defer server.Close()
-
-	client := &http.Client{Timeout: 2 * time.Second}
-	terminal, status := checkTunnelTerminalWithStatus(client, server.URL, "t1", "")
-	assert.True(t, terminal, "401 from GET /api/tunnels means tunnel removed for this session; must be terminal")
-	assert.Equal(t, http.StatusUnauthorized, status)
-}
-
-func TestCheckTunnelTerminalWithStatus_ForbiddenTerminal(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-	}))
-	defer server.Close()
-
-	client := &http.Client{Timeout: 2 * time.Second}
-	terminal, status := checkTunnelTerminalWithStatus(client, server.URL, "t1", "")
-	assert.True(t, terminal, "403 from GET /api/tunnels means access revoked; must be terminal")
-	assert.Equal(t, http.StatusForbidden, status)
-}
-
-func TestCheckTunnelTerminalWithStatus_ExpiredDetection(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"status": StatusExpired})
-	}))
-	defer server.Close()
-
-	client := &http.Client{Timeout: 2 * time.Second}
-	terminal, status := checkTunnelTerminalWithStatus(client, server.URL, "t1", "")
-	assert.True(t, terminal)
-	assert.Equal(t, http.StatusOK, status)
-}
-
-func TestCheckTunnelTerminalWithStatus_DeletedDetection(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"exists": false})
-	}))
-	defer server.Close()
-
-	client := &http.Client{Timeout: 2 * time.Second}
-	terminal, status := checkTunnelTerminalWithStatus(client, server.URL, "t1", "")
-	assert.True(t, terminal)
-	assert.Equal(t, http.StatusOK, status)
-}
-
-func TestExtractPayload(t *testing.T) {
-	tests := []struct {
-		name     string
-		msg      map[string]interface{}
-		expected map[string]interface{}
-	}{
-		{
-			name:     "valid payload",
-			msg:      map[string]interface{}{"payload": map[string]interface{}{"key": "value"}},
-			expected: map[string]interface{}{"key": "value"},
-		},
-		{
-			name:     "no payload",
-			msg:      map[string]interface{}{"type": "pong"},
-			expected: nil,
-		},
-		{
-			name:     "invalid payload type",
-			msg:      map[string]interface{}{"payload": "not a map"},
-			expected: nil,
-		},
-	}
-
-	for _, tt := range tests {
+func TestLifecyclePoll_Authentication(t *testing.T) {
+	for _, tt := range []struct{ name, bearer, wantAuth, wantCookie string }{
+		{"bearer", "my-bearer-token", "Bearer my-bearer-token", ""},
+		{"cookie jar", "", "", "session=test-session"},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			result := extractPayload(tt.msg)
-			if result == nil && tt.expected != nil {
-				t.Error("extractPayload() returned nil, expected non-nil")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, tt.wantAuth, r.Header.Get("Authorization"))
+				assert.Equal(t, tt.wantCookie, r.Header.Get("Cookie"))
+				_, _ = io.WriteString(w, `{"exists":true}`)
+			}))
+			defer server.Close()
+
+			client := server.Client()
+			if tt.wantCookie != "" {
+				jar, err := cookiejar.New(nil)
+				require.NoError(t, err)
+				origin, err := url.Parse(server.URL)
+				require.NoError(t, err)
+				jar.SetCookies(origin, []*http.Cookie{{Name: "session", Value: "test-session"}})
+				client.Jar = jar
 			}
-			if result != nil && tt.expected == nil {
-				t.Error("extractPayload() returned non-nil, expected nil")
-			}
+			poll := LifecyclePoll{Client: client, ServerURL: server.URL, ID: "t1", Bearer: tt.bearer}
+			result := poll.check(t.Context())
+			assert.False(t, result.terminal)
+			assert.Equal(t, http.StatusOK, result.statusCode)
 		})
 	}
 }

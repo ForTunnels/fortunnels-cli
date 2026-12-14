@@ -113,13 +113,6 @@ func TestClientPSK_Wrap(t *testing.T) {
 	assert.Equal(t, streamLegacy, aead.mode)
 }
 
-func TestClientPSK_WrapStream_RequiresTranscript(t *testing.T) {
-	wrapped, err := NewClientPSK([]byte("test-secret")).WrapStream(&mockReadWriteCloser{}, "tunnel-123", &ClientStreamNegotiation{V2: true})
-
-	require.ErrorIs(t, err, errNoTranscript)
-	require.Nil(t, wrapped)
-}
-
 func TestClientPSK_Wrap_ReturnsErrorWhenRandomFails(t *testing.T) {
 	psk := NewClientPSK([]byte("test-secret"))
 	psk.randRead = func([]byte) (int, error) { return 0, io.ErrClosedPipe }

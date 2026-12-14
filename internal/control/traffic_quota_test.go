@@ -72,7 +72,6 @@ func TestTrafficQuotaCanonicalIndicatorIsTerminal(t *testing.T) {
 	var quotaErr *TrafficQuotaError
 	require.ErrorAs(t, err, &quotaErr)
 	require.True(t, quotaErr.ResetAt.Equal(resetAt))
-	require.Error(t, err)
 }
 
 func TestTrafficQuota_CurrentIndicatorWithoutLegacyAlias(t *testing.T) {
@@ -238,12 +237,13 @@ func TestLifecycleOutcomePoll(t *testing.T) {
 				require.Equal(t, "Bearer token", r.Header.Get("Authorization"))
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 			})}
-			stop, _, _, err := checkTunnelTerminalDetailedContext(t.Context(), client, "https://server.test", "t", "token")
-			require.Equal(t, tc.want != "", stop)
-			if stop {
+			poll := LifecyclePoll{Client: client, ServerURL: "https://server.test", ID: "t", Bearer: "token"}
+			result := poll.check(t.Context())
+			require.Equal(t, tc.want != "", result.terminal)
+			if result.terminal {
 				out := &quotaTestOutput{}
 				terminal := NewTerminalCoordinator(out, nil)
-				terminal.Signal(err)
+				terminal.Signal(result.reason)
 				require.Equal(t, tc.want, strings.TrimSpace(out.String()))
 				require.Equal(t, tc.name == "failure on active", terminal.ExitError() != nil)
 			}

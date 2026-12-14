@@ -4,9 +4,6 @@
 package auth
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -21,25 +18,7 @@ func TestComputeDataPlaneAuthWithPSK_Fallback(t *testing.T) {
 }
 
 func TestComputeHMAC(t *testing.T) {
-	secret := "test-secret"
-	message := "test-message"
-
-	result := computeHMAC(secret, message)
-
-	// Verify it's a valid hex string
-	_, err := hex.DecodeString(result)
-	if err != nil {
-		t.Errorf("computeHMAC() returned invalid hex: %v", err)
-	}
-
-	// Verify it matches manual computation
-	h := hmac.New(sha256.New, []byte(secret))
-	h.Write([]byte(message))
-	expected := hex.EncodeToString(h.Sum(nil))
-
-	assert.Equal(t, expected, result, "computeHMAC() = %v, want %v")
-
-	// Test consistency
-	result2 := computeHMAC(secret, message)
-	assert.Equal(t, result2, result, "computeHMAC() should be consistent, got %v and %v")
+	// RFC 4231, test case 2 (HMAC-SHA-256).
+	const want = "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+	assert.Equal(t, want, computeHMAC("Jefe", "what do ya want for nothing?"))
 }

@@ -168,11 +168,18 @@ func (c *resetConnStub) Close() error {
 
 func TestManagerEnsureSession_StoppedAfterClose(t *testing.T) {
 	mgr := NewManager("http://example.com", "tunnel-123", "", time.Millisecond, 10*time.Millisecond, config.RuntimeSettings{})
+	sess, conn := &resetSessionStub{}, &resetConnStub{}
+	mgr.sess, mgr.conn = sess, conn
+
 	mgr.Close()
 
+	require.True(t, mgr.isStopped())
+	require.True(t, sess.closed.Load())
+	require.True(t, conn.closed.Load())
+	require.Nil(t, mgr.sess)
+	require.Nil(t, mgr.conn)
 	_, err := mgr.EnsureSessionContext(t.Context())
-	require.Error(t, err)
-	require.Equal(t, "stopped", err.Error())
+	require.EqualError(t, err, "stopped")
 }
 
 func TestManagerEnsureSession_ReleasesLockDuringBackoff(t *testing.T) {

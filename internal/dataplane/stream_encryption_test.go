@@ -11,7 +11,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -228,15 +227,11 @@ func TestReverseUDPWS_RequireV2NeedsServerToken(t *testing.T) {
 func TestDataPlaneEndpoint_DialParamsOmitLegacyEncryptionHeader(t *testing.T) {
 	endpoint := dataPlaneEndpoint{serverURL: "https://example.com", tunnelID: "t-1", authToken: "token"}
 
-	plain, err := endpoint.dialParams()
+	dial, err := endpoint.dialParams()
 	require.NoError(t, err)
+	assert.Empty(t, dial.headers.Get("X-Fortunnels-Stream-Encryption"))
+	assert.Equal(t, "token", dial.headers.Get(headerDataPlaneAuth))
 
-	encrypted, err := endpoint.dialParams()
-	require.NoError(t, err)
-
-	assert.Empty(t, plain.headers.Get("X-Fortunnels-Stream-Encryption"))
-	assert.Empty(t, encrypted.headers.Get("X-Fortunnels-Stream-Encryption"))
-	assert.Equal(t, "token", encrypted.headers.Get(headerDataPlaneAuth))
 	_, err = dataPlaneEndpoint{serverURL: "::not a url"}.dialParams()
 	require.Error(t, err)
 }
@@ -330,11 +325,7 @@ func TestSendUDPStreamPreface_EncryptedStreamOffersSalt(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(line), &fields))
 	assert.Equal(t, udpFlowFramingName, fields["framing"])
 	assert.Len(t, fields[sec.StreamFieldSalt], 32)
-	_, err = sendUDPStreamPreface(failingWriter{}, reverseUDPPreface{dst: "127.0.0.1:53", clientSalt: &freshTestNegotiation(t).ClientSalt})
-	require.Error(t, err)
 }
-
-type failingWriter struct{}
 
 func freshTestNegotiation(t *testing.T) *sec.ClientStreamNegotiation {
 	t.Helper()
@@ -342,8 +333,6 @@ func freshTestNegotiation(t *testing.T) *sec.ClientStreamNegotiation {
 	require.NoError(t, err)
 	return &sec.ClientStreamNegotiation{V2: true, ClientSalt: salt, Transcript: []byte("preface")}
 }
-
-func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
 
 func TestReadStreamPreface_KeepsTrimmedLine(t *testing.T) {
 	line := testV2Preface("127.0.0.1:80")

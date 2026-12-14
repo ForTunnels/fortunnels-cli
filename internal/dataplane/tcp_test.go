@@ -6,6 +6,7 @@ package dataplane
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -19,100 +20,33 @@ import (
 )
 
 func TestReadStreamDestination(t *testing.T) {
-	tests := []struct {
-		name    string
-		preface string
-		want    string
-		wantErr bool
+	for _, tt := range []struct {
+		name, preface, want string
+		wantErr             bool
 	}{
-		{
-			name:    "valid preface",
-			preface: `{"dst": "127.0.0.1:8080", "proto": "tcp"}` + "\n",
-			want:    "127.0.0.1:8080",
-			wantErr: false,
-		},
-		{
-			name:    "preface without newline",
-			preface: `{"dst": "127.0.0.1:8080", "proto": "tcp"}`,
-			want:    "",
-			wantErr: true,
-		},
-		{
-			name:    "invalid JSON",
-			preface: `{"dst": invalid}` + "\n",
-			want:    "",
-			wantErr: true,
-		},
-		{
-			name:    "missing dst field",
-			preface: `{"proto": "tcp"}` + "\n",
-			want:    "",
-			wantErr: false, // Returns empty string, not error
-		},
-		{
-			name:    "empty dst",
-			preface: `{"dst": "", "proto": "tcp"}` + "\n",
-			want:    "",
-			wantErr: false,
-		},
-	}
-
-	for _, tt := range tests {
+		{"valid preface", `{"dst":"127.0.0.1:8080","proto":"tcp"}` + "\n", "127.0.0.1:8080", false},
+		{"whitespace", `  {"dst":"localhost:80","proto":"tcp"}  ` + "\n", "localhost:80", false},
+		{"extra field", `{"dst":"localhost:80","proto":"tcp","extra":"field"}` + "\n", "localhost:80", false},
+		{"missing dst", `{"proto":"tcp"}` + "\n", "", false},
+		{"empty dst", `{"dst":"","proto":"tcp"}` + "\n", "", false},
+		{"missing newline", `{"dst":"localhost:80","proto":"tcp"}`, "", true},
+		{"invalid JSON", `{"dst":invalid}` + "\n", "", true},
+		{"EOF", "", "", true},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			rd := bufio.NewReader(strings.NewReader(tt.preface))
-			got, err := readStreamDestination(rd)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("readStreamDestination() error = %v, wantErr %v", err, tt.wantErr)
-				return
+			got, err := readStreamDestination(bufio.NewReader(strings.NewReader(tt.preface)))
+			if tt.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
 			}
-			assert.Equal(t, tt.want, got, "readStreamDestination() = %v, want %v")
+			require.Equal(t, tt.want, got)
 		})
 	}
 }
 
-func TestReadStreamDestination_EOF(t *testing.T) {
-	rd := bufio.NewReader(strings.NewReader(""))
-	_, err := readStreamDestination(rd)
-	require.Error(t, err, "readStreamDestination() with EOF should return error")
-}
-
-// mockReadWriteCloser implements io.ReadWriteCloser for testing
-type mockTCPReadWriteCloser struct {
-	readData  []byte
-	readErr   error
-	writeData []byte
-	writeErr  error
-	closeErr  error
-	closed    bool
-}
-
-func (m *mockTCPReadWriteCloser) Read(b []byte) (n int, err error) {
-	if m.readErr != nil {
-		return 0, m.readErr
-	}
-	if len(m.readData) == 0 {
-		return 0, io.EOF
-	}
-	n = copy(b, m.readData)
-	m.readData = m.readData[n:]
-	return n, nil
-}
-
-func (m *mockTCPReadWriteCloser) Write(b []byte) (n int, err error) {
-	if m.writeErr != nil {
-		return 0, m.writeErr
-	}
-	m.writeData = append(m.writeData, b...)
-	return len(b), nil
-}
-
-func (m *mockTCPReadWriteCloser) Close() error {
-	m.closed = true
-	return m.closeErr
-}
-
 func TestServeIncomingStream_InvalidPreface(t *testing.T) {
-	stream := &mockTCPReadWriteCloser{
+	stream := &mockReadWriteCloser{
 		readData: []byte("invalid\n"),
 	}
 	err := serveIncomingStream(stream, &incomingPolicy{})
@@ -124,7 +58,7 @@ func TestServeIncomingStream_InvalidPreface(t *testing.T) {
 
 func TestServeIncomingStream_EmptyDestination(t *testing.T) {
 	preface := `{"dst": "", "proto": "tcp"}` + "\n"
-	stream := &mockTCPReadWriteCloser{
+	stream := &mockReadWriteCloser{
 		readData: []byte(preface),
 	}
 	err := serveIncomingStream(stream, &incomingPolicy{})
@@ -132,60 +66,47 @@ func TestServeIncomingStream_EmptyDestination(t *testing.T) {
 	require.Contains(t, err.Error(), "dst", "error message should mention dst")
 }
 
-func TestServeIncomingStream_DialError(t *testing.T) {
-	preface := `{"dst": "invalid:address", "proto": "tcp"}` + "\n"
-	stream := &mockTCPReadWriteCloser{
-		readData: []byte(preface),
-	}
-	err := serveIncomingStream(stream, &incomingPolicy{})
-	require.Error(t, err, "serveIncomingStream() with dial error should return error")
-}
-
-// TestServeIncomingStream_DialFailureWritesSetupError verifies that on backend dial failure,
-// the client writes a setup error JSON to the stream before closing (for server-side classification).
 func TestServeIncomingStream_DialFailureWritesSetupError(t *testing.T) {
-	// Use an address that is guaranteed unavailable: bind and release a port, then dial it.
-	// This avoids fixed-port assumptions and yields a deterministic connection-refused failure.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := ln.Addr().String()
-	ln.Close()
-
-	preface := `{"dst": "` + addr + `", "proto": "tcp"}` + "\n"
-	stream := &mockTCPReadWriteCloser{
-		readData: []byte(preface),
-	}
-	err = serveIncomingStream(stream, &incomingPolicy{})
-	require.Error(t, err, "serveIncomingStream() with dial error should return error")
-	require.True(t, stream.closed, "stream should be closed on error")
-	// Client must write setup error payload before close so server can classify the failure
-	written := string(stream.writeData)
-	require.Contains(t, written, `"ok":false`, "should write setup error with ok:false")
-	require.Contains(t, written, `"error"`, "should write error message for server classification")
-	// Do not assert on error message text (e.g. "refused") — it is OS/locale dependent
-}
-
-func TestServeIncomingStream_BackendDialTimeoutWritesSetupError(t *testing.T) {
-	previous := dialBackend
-	t.Cleanup(func() { dialBackend = previous })
-	timeoutErr := &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}
-	dialBackend = func(network, address string) (net.Conn, error) {
-		require.Equal(t, "tcp", network)
-		require.Equal(t, "127.0.0.1:8080", address)
-		return nil, timeoutErr
-	}
-	stream := &mockTCPReadWriteCloser{readData: []byte(`{"dst":"127.0.0.1:8080","proto":"tcp"}` + "\n")}
-	var reported error
-	err := serveIncomingStream(stream, &incomingPolicy{target: "127.0.0.1:8080", reporter: func(_ string, err error) { reported = err }})
-	var netErr net.Error
-	require.ErrorAs(t, err, &netErr)
-	require.True(t, netErr.Timeout())
-	require.ErrorIs(t, reported, timeoutErr)
-	require.True(t, stream.closed)
-	require.Contains(t, string(stream.writeData), `"ok":false`)
-	require.Contains(t, string(stream.writeData), `"error":`)
-	require.True(t, strings.HasSuffix(string(stream.writeData), "\n"))
 	require.Equal(t, 5*time.Second, backendDialer.Timeout)
+	for _, tt := range []struct {
+		name    string
+		cause   error
+		timeout bool
+	}{
+		{"refused", errors.New("connection refused"), false},
+		{"timeout", os.ErrDeadlineExceeded, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const target = "127.0.0.1:8080"
+			dialErr := &net.OpError{Op: "dial", Net: "tcp", Err: tt.cause}
+			previous := dialBackend
+			t.Cleanup(func() { dialBackend = previous })
+			dialBackend = func(network, address string) (net.Conn, error) {
+				require.Equal(t, "tcp", network)
+				require.Equal(t, target, address)
+				return nil, dialErr
+			}
+			stream := &mockReadWriteCloser{readData: []byte(`{"dst":"127.0.0.1:8080","proto":"tcp"}` + "\n")}
+			var reported error
+			policy := &incomingPolicy{target: target, reporter: func(dst string, err error) {
+				require.Equal(t, target, dst)
+				reported = err
+			}}
+
+			err := serveIncomingStream(stream, policy)
+			require.ErrorIs(t, err, dialErr)
+			var netErr net.Error
+			require.ErrorAs(t, err, &netErr)
+			require.Equal(t, tt.timeout, netErr.Timeout())
+			require.ErrorIs(t, reported, dialErr)
+			require.True(t, stream.closed)
+			require.True(t, bytes.HasSuffix(stream.writeData, []byte("\n")))
+			var reply map[string]any
+			require.NoError(t, json.Unmarshal(stream.writeData, &reply))
+			require.Equal(t, false, reply["ok"])
+			require.Equal(t, dialErr.Error(), reply["error"])
+		})
+	}
 }
 
 // TestServeIncomingStream_SuccessWritesSetupAck verifies that on successful backend dial,
@@ -200,7 +121,7 @@ func TestServeIncomingStream_SuccessWritesSetupAck(t *testing.T) {
 	preface := `{"dst": "` + serverAddr + `", "proto": "tcp"}` + "\n"
 	testData := []byte("ping\n")
 	streamData := append([]byte(preface), testData...)
-	stream := &mockTCPReadWriteCloser{
+	stream := &mockReadWriteCloser{
 		readData: streamData,
 	}
 
@@ -231,26 +152,6 @@ func createTestTCPServer(t *testing.T, handler func(net.Conn)) (addr string, cle
 	}()
 
 	return addr, func() { ln.Close() }
-}
-
-func TestReadStreamDestination_WithWhitespace(t *testing.T) {
-	preface := `  {"dst": "127.0.0.1:8080", "proto": "tcp"}  ` + "\n"
-	rd := bufio.NewReader(strings.NewReader(preface))
-	got, err := readStreamDestination(rd)
-	if err != nil {
-		t.Errorf("readStreamDestination() error = %v", err)
-	}
-	assert.Equal(t, "127.0.0.1:8080", got, "readStreamDestination() = %v, want %v")
-}
-
-func TestReadStreamDestination_MultipleFields(t *testing.T) {
-	preface := `{"dst": "127.0.0.1:8080", "proto": "tcp", "extra": "field"}` + "\n"
-	rd := bufio.NewReader(strings.NewReader(preface))
-	got, err := readStreamDestination(rd)
-	if err != nil {
-		t.Errorf("readStreamDestination() error = %v", err)
-	}
-	assert.Equal(t, "127.0.0.1:8080", got, "readStreamDestination() = %v, want %v")
 }
 
 func TestFlushBufferedBytes_NoBufferedData(t *testing.T) {

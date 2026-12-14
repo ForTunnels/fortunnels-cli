@@ -175,29 +175,36 @@ func TestGetEnvTrimmed(t *testing.T) {
 }
 
 func TestParsePort(t *testing.T) {
-	if got := ParsePort("8080"); got != "8080" {
-		t.Fatalf("ParsePort(8080) = %q", got)
-	}
-	if got := ParsePort(":9090"); got != "9090" {
-		t.Fatalf("ParsePort(:9090) = %q", got)
-	}
-	if got := ParsePort(""); got != "" {
-		t.Fatalf("ParsePort(empty) = %q", got)
-	}
-	if got := ParsePort("abc"); got != "" {
-		t.Fatalf("ParsePort(abc) = %q", got)
+	for _, tt := range []struct{ input, want string }{
+		{"8080", "8080"},
+		{":9090", "9090"},
+		{"", ""},
+		{"abc", ""},
+		{"127.0.0.1:8080", ""},
+	} {
+		if got := ParsePort(tt.input); got != tt.want {
+			t.Errorf("ParsePort(%q) = %q, want %q", tt.input, got, tt.want)
+		}
 	}
 }
 
 func TestLooksLikeHostPort(t *testing.T) {
-	if !LooksLikeHostPort("127.0.0.1:8080") {
-		t.Fatal("expected host:port")
-	}
-	if LooksLikeHostPort("8080") {
-		t.Fatal("port only should be false")
-	}
-	if LooksLikeHostPort(":8080") {
-		t.Fatal("missing host should be false")
+	for _, tt := range []struct {
+		input string
+		want  bool
+	}{
+		{"127.0.0.1:8080", true},
+		{"localhost:3000", true},
+		{"8080", false},
+		{":8080", false},
+		{"localhost", false},
+		{"localhost:", false},
+		{"", false},
+		{"bad:value", false},
+	} {
+		if got := LooksLikeHostPort(tt.input); got != tt.want {
+			t.Errorf("LooksLikeHostPort(%q) = %v, want %v", tt.input, got, tt.want)
+		}
 	}
 }
 

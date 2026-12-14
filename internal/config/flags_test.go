@@ -12,57 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/fortunnels/client/internal/support"
 )
-
-func TestParsePort(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    string
-		expected string
-	}{
-		{"port only", "8000", "8000"},
-		{"port with colon", ":9000", "9000"},
-		{"invalid port", "abc", ""},
-		{"empty", "", ""},
-		{"host:port", "127.0.0.1:8080", ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := support.ParsePort(tt.input)
-			if result != tt.expected {
-				t.Errorf("ParsePort(%q) = %q, want %q", tt.input, result, tt.expected)
-			}
-		})
-	}
-}
-
-func TestLooksLikeHostPort(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    string
-		expected bool
-	}{
-		{"valid host:port", "127.0.0.1:8080", true},
-		{"valid localhost:port", "localhost:3000", true},
-		{"port only", "8000", false},
-		{"port with colon", ":8000", false},
-		{"no port", "localhost", false},
-		{"empty", "", false},
-		{"invalid", "bad:value", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := support.LooksLikeHostPort(tt.input)
-			if result != tt.expected {
-				t.Errorf("LooksLikeHostPort(%q) = %v, want %v", tt.input, result, tt.expected)
-			}
-		})
-	}
-}
 
 func TestSetDefaultServerURL(t *testing.T) {
 	original := defaultServerURL

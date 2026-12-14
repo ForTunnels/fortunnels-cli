@@ -150,272 +150,99 @@ func TestBridgeUDPStreamAndBackend_BackendReadErrorClosesStream(t *testing.T) {
 	}
 }
 
-// mockWriter implements io.Writer for testing
-type mockWriter struct {
-	data     []byte
-	writeErr error
-}
+type failingWriter struct{}
 
-func (m *mockWriter) Write(b []byte) (int, error) {
-	if m.writeErr != nil {
-		return 0, m.writeErr
-	}
-	m.data = append(m.data, b...)
-	return len(b), nil
-}
-
-// mockReader implements io.Reader for testing
-type mockReader struct {
-	data    []byte
-	readErr error
-}
-
-func (m *mockReader) Read(b []byte) (int, error) {
-	if m.readErr != nil {
-		return 0, m.readErr
-	}
-	if len(m.data) == 0 {
-		return 0, io.EOF
-	}
-	n := copy(b, m.data)
-	m.data = m.data[n:]
-	return n, nil
-}
+func (failingWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
 func TestWriteUDPPacket(t *testing.T) {
-	tests := []struct {
+	for _, tt := range []struct {
 		name    string
 		payload []byte
-		wantErr bool
 	}{
-		{
-			name:    "small packet",
-			payload: []byte("hello"),
-			wantErr: false,
-		},
-		{
-			name:    "empty packet",
-			payload: []byte{},
-			wantErr: false,
-		},
-		{
-			name:    "large packet",
-			payload: make([]byte, 65535),
-			wantErr: false,
-		},
-		{
-			name:    "max size packet",
-			payload: make([]byte, 65507), // Max UDP payload size
-			wantErr: false,
-		},
-	}
-
-	for _, tt := range tests {
+		{"small packet", []byte("hello")},
+		{"empty packet", []byte{}},
+		{"max UDP payload", make([]byte, 65507)},
+		{"max frame length", make([]byte, 65535)},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			writer := &mockWriter{}
-			err := writeUDPPacket(writer, tt.payload)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("writeUDPPacket() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			if !tt.wantErr {
-				// Verify frame format: [len(2)|payload]
-				if len(writer.data) < 2 {
-					t.Error("writeUDPPacket() should write at least 2 bytes (header)")
-					return
-				}
-				// Verify length header
-				length := binary.BigEndian.Uint16(writer.data[:2])
-				if length != uint16(len(tt.payload)) {
-					t.Errorf("writeUDPPacket() length header = %d, want %d", length, len(tt.payload))
-				}
-				// Verify payload
-				if len(writer.data) != 2+len(tt.payload) {
-					t.Errorf("writeUDPPacket() total length = %d, want %d", len(writer.data), 2+len(tt.payload))
-				}
-				if !bytes.Equal(writer.data[2:], tt.payload) {
-					t.Error("writeUDPPacket() payload does not match")
-				}
-			}
+			var out bytes.Buffer
+			require.NoError(t, writeUDPPacket(&out, tt.payload))
+			require.Len(t, out.Bytes(), 2+len(tt.payload))
+			require.Equal(t, len(tt.payload), int(binary.BigEndian.Uint16(out.Bytes())))
+			require.Equal(t, tt.payload, out.Bytes()[2:])
 		})
 	}
 }
 
 func TestWriteUDPPacket_WriteError(t *testing.T) {
-	writer := &mockWriter{
-		writeErr: io.ErrClosedPipe,
-	}
-	payload := []byte("test")
-	err := writeUDPPacket(writer, payload)
-	require.Error(t, err, "writeUDPPacket() with write error should return error")
+	require.ErrorIs(t, writeUDPPacket(failingWriter{}, []byte("test")), io.ErrClosedPipe)
+	var out bytes.Buffer
+	require.Error(t, writeUDPPacket(&out, make([]byte, 65536)))
+	require.Zero(t, out.Len(), "an overflowing frame must not write a truncated length")
 }
 
 func TestReadUDPPacket(t *testing.T) {
-	tests := []struct {
+	for _, tt := range []struct {
 		name    string
 		payload []byte
-		wantErr bool
 	}{
-		{
-			name:    "small packet",
-			payload: []byte("hello"),
-			wantErr: false,
-		},
-		{
-			name:    "empty packet",
-			payload: []byte{},
-			wantErr: true, // readUDPPacket returns error for n <= 0
-		},
-		{
-			name:    "large packet",
-			payload: make([]byte, 1000),
-			wantErr: false,
-		},
-	}
-
-	for _, tt := range tests {
+		{"single byte", []byte{0x42}},
+		{"small packet", []byte("hello")},
+		{"large packet", bytes.Repeat([]byte{0xab}, 1000)},
+		{"max UDP payload", bytes.Repeat([]byte{0xcd}, 65507)},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			// Create frame: [len(2)|payload]
-			frame := make([]byte, 2+len(tt.payload))
-			binary.BigEndian.PutUint16(frame[:2], uint16(len(tt.payload)))
-			copy(frame[2:], tt.payload)
-
-			reader := &mockReader{data: frame}
-			result, err := readUDPPacket(reader)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("readUDPPacket() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			if !tt.wantErr {
-				if !bytes.Equal(result, tt.payload) {
-					t.Errorf("readUDPPacket() = %q, want %q", result, tt.payload)
-				}
-			}
+			frame := binary.BigEndian.AppendUint16(nil, uint16(len(tt.payload)))
+			got, err := readUDPPacket(bytes.NewReader(append(frame, tt.payload...)))
+			require.NoError(t, err)
+			require.Equal(t, tt.payload, got)
 		})
 	}
 }
 
 func TestReadUDPPacket_InvalidSize(t *testing.T) {
-	tests := []struct {
-		name          string
-		frame         []byte
-		wantErr       error
-		wantBenignErr bool
+	for _, tt := range []struct {
+		name    string
+		frame   []byte
+		wantErr error
+		benign  bool
 	}{
-		{
-			name:          "zero length",
-			frame:         []byte{0, 0},
-			wantErr:       errInvalidUDPFrame,
-			wantBenignErr: false,
-		},
-		{
-			name:          "oversized UDP payload length",
-			frame:         []byte{0xff, 0xff},
-			wantErr:       errInvalidUDPFrame,
-			wantBenignErr: false,
-		},
-		{
-			name:          "incomplete header",
-			frame:         []byte{0},
-			wantErr:       io.ErrUnexpectedEOF,
-			wantBenignErr: true,
-		},
-	}
-
-	for _, tt := range tests {
+		{"zero length", []byte{0, 0}, errInvalidUDPFrame, false},
+		{"one byte over max UDP payload", binary.BigEndian.AppendUint16(nil, 65508), errInvalidUDPFrame, false},
+		{"max frame length", []byte{0xff, 0xff}, errInvalidUDPFrame, false},
+		{"EOF", nil, io.EOF, true},
+		{"incomplete header", []byte{0}, io.ErrUnexpectedEOF, true},
+		{"incomplete payload", []byte{0, 5, 1, 2}, io.ErrUnexpectedEOF, true},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			reader := &mockReader{data: tt.frame}
-			_, err := readUDPPacket(reader)
-			if !errors.Is(err, tt.wantErr) {
-				t.Errorf("readUDPPacket() error = %v, wantErr %v", err, tt.wantErr)
-			}
-			if got := support.IsBenignCopyError(err); got != tt.wantBenignErr {
-				t.Errorf("IsBenignCopyError(%v) = %v, want %v", err, got, tt.wantBenignErr)
-			}
+			_, err := readUDPPacket(bytes.NewReader(tt.frame))
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.benign, support.IsBenignCopyError(err))
 		})
 	}
 }
 
-func TestReadUDPPacket_EOF(t *testing.T) {
-	reader := &mockReader{
-		readErr: io.EOF,
-	}
-	_, err := readUDPPacket(reader)
-	require.Error(t, err, "readUDPPacket() with EOF should return error")
-}
-
 func TestSendUDPStreamPreface(t *testing.T) {
-	tests := []struct {
-		name     string
-		dst      string
-		tunnelID string
-		wantErr  bool
-	}{
-		{
-			name:     "valid preface",
-			dst:      "127.0.0.1:8080",
-			tunnelID: "tunnel-123",
-			wantErr:  false,
-		},
-		{
-			name:     "empty dst",
-			dst:      "",
-			tunnelID: "tunnel-123",
-			wantErr:  false,
-		},
-		{
-			name:     "empty tunnelID",
-			dst:      "127.0.0.1:8080",
-			tunnelID: "",
-			wantErr:  false,
-		},
-	}
-
-	for _, tt := range tests {
+	for _, tt := range []struct{ name, dst, tunnelID string }{
+		{"valid preface", "127.0.0.1:8080", "tunnel-123"},
+		{"empty dst", "", "tunnel-123"},
+		{"empty tunnel ID", "127.0.0.1:8080", ""},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			writer := &mockWriter{}
-			_, err := sendUDPStreamPreface(writer, reverseUDPPreface{dst: tt.dst, tunnelID: tt.tunnelID})
-			if (err != nil) != tt.wantErr {
-				t.Errorf("sendUDPStreamPreface() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			if !tt.wantErr {
-				// Verify JSON preface was written
-				if len(writer.data) == 0 {
-					t.Error("sendUDPStreamPreface() should write data")
-					return
-				}
-				// Verify it ends with newline
-				if writer.data[len(writer.data)-1] != '\n' {
-					t.Error("sendUDPStreamPreface() should end with newline")
-				}
-				// Verify it's valid JSON
-				var preface map[string]string
-				jsonData := writer.data[:len(writer.data)-1] // Remove newline
-				if err := json.Unmarshal(jsonData, &preface); err != nil {
-					t.Errorf("sendUDPStreamPreface() wrote invalid JSON: %v", err)
-				}
-				// Verify fields
-				if preface["dst"] != tt.dst {
-					t.Errorf("sendUDPStreamPreface() dst = %q, want %q", preface["dst"], tt.dst)
-				}
-				if preface["proto"] != "udp" {
-					t.Errorf("sendUDPStreamPreface() proto = %q, want %q", preface["proto"], "udp")
-				}
-				if preface["tunnel_id"] != tt.tunnelID {
-					t.Errorf("sendUDPStreamPreface() tunnel_id = %q, want %q", preface["tunnel_id"], tt.tunnelID)
-				}
-			}
+			var out bytes.Buffer
+			line, err := sendUDPStreamPreface(&out, reverseUDPPreface{dst: tt.dst, tunnelID: tt.tunnelID})
+			require.NoError(t, err)
+			require.Equal(t, line+"\n", out.String())
+			var fields map[string]string
+			require.NoError(t, json.Unmarshal([]byte(line), &fields))
+			require.Equal(t, map[string]string{"dst": tt.dst, "proto": "udp", "tunnel_id": tt.tunnelID}, fields)
 		})
 	}
 }
 
 func TestSendUDPStreamPreface_WriteError(t *testing.T) {
-	writer := &mockWriter{
-		writeErr: io.ErrClosedPipe,
-	}
-	_, err := sendUDPStreamPreface(writer, reverseUDPPreface{dst: "127.0.0.1:8080", tunnelID: "tunnel-123"})
-	require.Error(t, err, "sendUDPStreamPreface() with write error should return error")
+	_, err := sendUDPStreamPreface(failingWriter{}, reverseUDPPreface{dst: "127.0.0.1:8080", tunnelID: "tunnel-123"})
+	require.ErrorIs(t, err, io.ErrClosedPipe)
 }
 
 func startUDPEchoBackend(t *testing.T) (addr string, cleanup func()) {

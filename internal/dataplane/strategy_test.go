@@ -17,88 +17,21 @@ import (
 )
 
 func TestNewStrategy(t *testing.T) {
-	runtime := config.RuntimeSettings{
-		PingInterval:          30 * 1000000000, // 30 seconds in nanoseconds
-		PingTimeout:           5 * 1000000000,  // 5 seconds
-		WatchInterval:         10 * 1000000000, // 10 seconds
-		SmuxKeepAliveInterval: 30 * 1000000000,
-		SmuxKeepAliveTimeout:  90 * 1000000000,
-	}
-	enc := config.EncryptionSettings{
-		Enabled: false,
-	}
-
-	tests := []struct {
-		name      string
-		kind      string
-		serverURL string
-		tunnelID  string
-		authToken string
-		dst       string
-		listen    string
-		wantDesc  string
-	}{
-		{
-			name:      "quic strategy",
-			kind:      "quic",
-			serverURL: "https://example.com",
-			tunnelID:  "tunnel-123",
-			authToken: "token",
-			dst:       "127.0.0.1:8080",
-			listen:    "127.0.0.1:9000",
-			wantDesc:  "UDP over QUIC",
-		},
-		{
-			name:      "dtls strategy",
-			kind:      "dtls",
-			serverURL: "https://example.com",
-			tunnelID:  "tunnel-123",
-			authToken: "token",
-			dst:       "127.0.0.1:8080",
-			listen:    "127.0.0.1:9000",
-			wantDesc:  "UDP over DTLS",
-		},
-		{
-			name:      "default ws strategy",
-			kind:      "ws",
-			serverURL: "https://example.com",
-			tunnelID:  "tunnel-123",
-			authToken: "token",
-			dst:       "127.0.0.1:8080",
-			listen:    "127.0.0.1:9000",
-			wantDesc:  "UDP mode",
-		},
-		{
-			name:      "empty kind defaults to ws",
-			kind:      "",
-			serverURL: "https://example.com",
-			tunnelID:  "tunnel-123",
-			authToken: "token",
-			dst:       "127.0.0.1:8080",
-			listen:    "127.0.0.1:9000",
-			wantDesc:  "UDP mode",
-		},
-	}
-
-	for _, tt := range tests {
+	for _, tt := range []struct{ name, kind, wantDesc string }{
+		{"quic", "quic", "UDP over QUIC"},
+		{"dtls", "dtls", "UDP over DTLS"},
+		{"ws", "ws", "UDP mode"},
+		{"empty kind defaults to ws", "", "UDP mode"},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			strategy := NewStrategy(tt.kind, tt.serverURL, tt.tunnelID, tt.authToken, tt.dst, tt.listen, runtime, enc, time.Second, 30*time.Second)
+			strategy := NewStrategy(tt.kind, "https://example.com", "tunnel-123", "token",
+				"127.0.0.1:8080", "127.0.0.1:9000", managerTestSettings(), config.EncryptionSettings{},
+				time.Second, 30*time.Second)
 
-			if strategy.Description == "" {
-				t.Error("NewStrategy() should set Description")
-			}
-			if !contains(strategy.Description, tt.wantDesc) {
-				t.Errorf("NewStrategy() Description = %q, want containing %q", strategy.Description, tt.wantDesc)
-			}
-			if strategy.RunningMessage == "" {
-				t.Error("NewStrategy() should set RunningMessage")
-			}
-			if strategy.ErrLabel == "" {
-				t.Error("NewStrategy() should set ErrLabel")
-			}
-			if strategy.contextRunner == nil {
-				t.Error("NewStrategy() should set context runner")
-			}
+			require.Contains(t, strategy.Description, tt.wantDesc)
+			require.NotEmpty(t, strategy.RunningMessage)
+			require.NotEmpty(t, strategy.ErrLabel)
+			require.NotNil(t, strategy.contextRunner)
 		})
 	}
 }
@@ -259,19 +192,4 @@ func TestStartDataPlaneUDPContext_ListenFailureIsPermanent(t *testing.T) {
 			require.ErrorAs(t, strategy.RunContext(ctx), &permanent)
 		})
 	}
-}
-
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr || substr == "" ||
-		(len(s) > len(substr) && (s[:len(substr)] == substr || s[len(s)-len(substr):] == substr ||
-			containsMiddle(s, substr))))
-}
-
-func containsMiddle(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
 }

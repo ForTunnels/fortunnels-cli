@@ -10,6 +10,7 @@ import (
 	"net"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -187,47 +188,52 @@ func TestDTLSUDPSession_LateAckSwitchesToFlowFraming(t *testing.T) {
 	expectUDPReply(t, a, "re:after-ack")
 }
 
-// answerPings counts pings and, when pong is set, answers each one.
-func (h *dtlsSessionHarness) answerPings(pong bool, pings *atomic.Int32) {
-	go func() {
-		for record := range h.records {
-			if _, kind := classifyTestRecord(record); kind != testRecordPing {
-				continue
-			}
-			pings.Add(1)
-			if pong {
-				_ = h.peer.SetWriteDeadline(time.Now().Add(time.Second))
-				_, _ = h.peer.Write([]byte{0xFF, 0xFF, 0x02})
-			}
-		}
-	}()
-}
-
+// Only the record pipe is needed for heartbeats. Keeping the real UDP socket
+// out of the synctest bubble lets time advance while the peer waits for a ping.
 func TestDTLSUDPSession_HeartbeatPingPongKeepsSessionUp(t *testing.T) {
-	h := startDTLSSessionHarness(t, dtlsUDPSessionOptions{ackWait: time.Second, heartbeatUnit: 20 * time.Millisecond})
-	h.write(t, testFlowAck(1))
-	var pings atomic.Int32
-	h.answerPings(true, &pings)
-	select {
-	case <-h.stopped:
-		t.Fatalf("a session whose server answers pings ended: %v", h.err)
-	case <-time.After(400 * time.Millisecond):
-	}
-	require.GreaterOrEqual(t, pings.Load(), int32(3), "an idle flow session pings every interval")
+	synctest.Test(t, func(t *testing.T) {
+		client, peer := net.Pipe()
+		defer client.Close()
+		defer peer.Close()
+		start := time.Now()
+		session := &dtlsUDPSession{
+			conn: client, opts: defaultDTLSUDPSessionOptions(),
+			clock: func() time.Duration { return time.Since(start) },
+			ack:   dtlsAckState{acked: make(chan struct{})},
+			errCh: make(chan error, 1),
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go session.readServerRecords(ctx)
+		_, err := peer.Write(testFlowAck(1))
+		require.NoError(t, err)
+
+		// Keep exchanging records past the point where a silent peer would expire.
+		for i := 0; i <= dtlsHeartbeatMissLimit; i++ {
+			require.NoError(t, peer.SetDeadline(time.Now().Add(2*time.Second)))
+			var record [16]byte
+			n, err := peer.Read(record[:])
+			require.NoError(t, err)
+			require.Equal(t, time.Duration(i+1)*time.Second, time.Since(start))
+			_, kind := classifyTestRecord(record[:n])
+			require.Equal(t, testRecordPing, kind)
+			_, err = peer.Write([]byte{0xFF, 0xFF, 0x02})
+			require.NoError(t, err)
+		}
+		synctest.Wait()
+		require.Empty(t, session.errCh)
+	})
 }
 
 func TestDTLSUDPSession_HeartbeatEndsSilentSession(t *testing.T) {
 	h := startDTLSSessionHarness(t, dtlsUDPSessionOptions{ackWait: time.Second, heartbeatUnit: 20 * time.Millisecond})
 	h.write(t, testFlowAck(1))
-	var pings atomic.Int32
-	h.answerPings(false, &pings)
 	select {
 	case <-h.stopped:
 		require.ErrorIs(t, h.err, errDTLSServerUnresponsive)
 	case <-time.After(2 * time.Second):
 		t.Fatal("a server that stopped answering was never detected")
 	}
-	require.GreaterOrEqual(t, pings.Load(), int32(3), "the session pings every half interval before giving up")
 }
 
 // manualElapsed is an injected monotonic session clock.
@@ -241,20 +247,23 @@ func TestDTLSUDPSession_HeartbeatMeasuresSilenceOnSessionClock(t *testing.T) {
 	clock := &manualElapsed{}
 	h := startDTLSSessionHarness(t, dtlsUDPSessionOptions{ackWait: time.Second, heartbeatUnit: unit, clock: clock.elapsed})
 	h.write(t, testFlowAck(1)) // interval = 1 unit, received at session time 0
-	var pings atomic.Int32
-	h.answerPings(false, &pings)
 
 	time.Sleep(10 * unit)
-	require.Zero(t, pings.Load(), "wall time passing is not silence: only the session clock counts")
+	require.Empty(t, h.records, "wall time passing is not silence: only the session clock counts")
 
 	// Pings go out every half interval once silent for one interval: 1, 1.5,
 	// 2 and 2.5 intervals, then 3 silent intervals end the session.
 	for i, at := range []time.Duration{unit, unit * 3 / 2, 2 * unit, unit * 5 / 2} {
 		clock.set(at)
-		want := int32(i + 1)
-		require.Eventually(t, func() bool { return pings.Load() >= want }, time.Second, unit/4, "ping %d at %s of silence", want, at)
+		select {
+		case record := <-h.records:
+			_, kind := classifyTestRecord(record)
+			require.Equal(t, testRecordPing, kind)
+		case <-time.After(time.Second):
+			t.Fatalf("missing ping %d at %s of silence", i+1, at)
+		}
 		time.Sleep(3 * unit)
-		require.Equal(t, want, pings.Load(), "one ping per half interval of silence")
+		require.Empty(t, h.records, "one ping per half interval of silence")
 	}
 	select {
 	case <-h.stopped:
@@ -274,12 +283,13 @@ func TestDTLSUDPSession_LegacyModeNeverPings(t *testing.T) {
 	h := startDTLSSessionHarness(t, dtlsUDPSessionOptions{ackWait: 20 * time.Millisecond, heartbeatUnit: 10 * time.Millisecond})
 	a := localUDPSender(t)
 	h.sendUntilRecord(t, a, "legacy", testRecordLegacy)
-	var pings atomic.Int32
-	h.answerPings(false, &pings)
 	select {
 	case <-h.stopped:
 		t.Fatalf("a legacy session must not time out on heartbeats: %v", h.err)
 	case <-time.After(200 * time.Millisecond):
 	}
-	require.Zero(t, pings.Load())
+	for len(h.records) > 0 {
+		_, kind := classifyTestRecord(<-h.records)
+		require.NotEqual(t, testRecordPing, kind)
+	}
 }
