@@ -88,3 +88,26 @@ func TestReservedRecovery(t *testing.T) {
 		})
 	}
 }
+
+// TestOwnedTunnelCleanupAfterInterrupt checks that the real serve path can
+// delete an owned tunnel even when its serving context is already canceled.
+func TestOwnedTunnelCleanupAfterInterrupt(t *testing.T) {
+	var deletes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			assert.Equal(t, "/api/tunnels", r.URL.Path)
+			assert.Equal(t, "owned", r.URL.Query().Get("id"))
+			assert.Equal(t, "Bearer owner-token", r.Header.Get("Authorization"))
+			deletes.Add(1)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	isolateTunnelProfile(t, server.URL, "")
+	cfg, err := parseTunnelTestArgs(t, "http", "127.0.0.1:8000")
+	require.NoError(t, err)
+	request := newCreateRequest(cfg, server.Client(), "owner-token", "")
+	created := &ctrl.CreatedTunnel{TunnelResponse: ctrl.TunnelResponse{ID: "owned", UserID: 8}}
+	require.NoError(t, serveCreatedTunnel(canceledContext(t), cfg, request, created))
+	require.EqualValues(t, 1, deletes.Load())
+}

@@ -162,7 +162,7 @@ func serveCreatedTunnel(interruptCtx context.Context, cfg *config.Config, reques
 	tun := &created.TunnelResponse
 	guest := auth.TunnelLooksLikeGuest(auth.TunnelGuestSignals{IsGuest: tun.IsGuest, UserID: tun.UserID})
 	cleanup := createdTunnelCleanup(guest, func() {
-		ctrl.DeleteTunnelWithClient(context.Background(), cfg.ServerURL, tun.ID, httpClient, bearer, csrf)
+		ctrl.DeleteTunnelWithClient(interruptCtx, cfg.ServerURL, tun.ID, httpClient, bearer, csrf)
 	})
 	if err := auth.CheckBearerNotRejectedAsGuest(bearer, cfg.TokenFromConfigFile, auth.TunnelGuestSignals{
 		IsGuest: tun.IsGuest, UserID: tun.UserID,
