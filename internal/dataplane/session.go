@@ -337,7 +337,7 @@ func initializeSession(conn *websocket.Conn, settings config.RuntimeSettings, li
 	}
 
 	resources := &sessionResources{conn: conn, sess: sess}
-	if lifecycle.handler != nil || lifecycle.inboxID != "" {
+	if lifecycle.handler != nil || lifecycle.ready != nil {
 		control, controlErr := openLifecycleStream(sess, lifecycle)
 		if controlErr != nil {
 			resources.close()

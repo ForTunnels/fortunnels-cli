@@ -54,10 +54,10 @@ func TestDeleteTunnelWithClientSanitizesLogsOnly(t *testing.T) {
 		status          int
 		result          string
 	}{
-		{"success", baseURL, http.StatusNoContent, "succeeded tunnelID=" + display},
-		{"HTTP failure", baseURL, http.StatusForbidden, "failed tunnelID=" + display + " status=403"},
-		{"transport failure", baseURL, 0, "failed tunnelID=" + display + ": "},
-		{"invalid URL", "://", 0, "failed tunnelID=" + display + ": "},
+		{"success", baseURL, http.StatusNoContent, "[INFO] cleanup succeeded tunnelID=" + display},
+		{"HTTP failure", baseURL, http.StatusForbidden, "[ERROR] cleanup failed tunnelID=" + display + " status=403"},
+		{"transport failure", baseURL, 0, "[ERROR] cleanup failed tunnelID=" + display + ": "},
+		{"invalid URL", "://", 0, "[ERROR] cleanup failed tunnelID=" + display + ": "},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var logs capturedOutput
@@ -77,12 +77,11 @@ func TestDeleteTunnelWithClientSanitizesLogsOnly(t *testing.T) {
 			} else {
 				require.Empty(t, requestedID)
 			}
-			require.Len(t, logs.lines, 2)
+			require.Len(t, logs.lines, 1)
 			output := logs.text()
 			assert.False(t, strings.ContainsAny(output, "\r\n\x1b\u009b\u202e\u2028"))
 			assert.NotContains(t, output, strings.Repeat("x", 513), "HTTP errors can echo the request URL")
-			assert.Equal(t, "[WARN] attempting cleanup of tunnel "+display, logs.lines[0])
-			assert.Contains(t, logs.lines[1], tt.result)
+			assert.Contains(t, logs.lines[0], tt.result)
 		})
 	}
 }

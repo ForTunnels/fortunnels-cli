@@ -37,9 +37,11 @@ func (m *Manager) dialSession(ctx context.Context, settings config.RuntimeSettin
 	if wsURL == "" {
 		return websocketDialResult{}, errInvalidWebsocketURL
 	}
-	return dialSessionWithHeaders(ctx, wsURL, settings, &websocketSessionSetup{
-		headers: headers, lifecycle: lifecycleSetup{handler: handler, tunnelID: m.endpoint.tunnelID},
-	})
+	setup := lifecycleSetup{handler: handler, tunnelID: m.endpoint.tunnelID}
+	if handler != nil && handoffAllowed(wsURL, headers) {
+		headers.Set(handoffHeader, handoffFeature)
+	}
+	return dialSessionWithHeaders(ctx, wsURL, settings, &websocketSessionSetup{headers: headers, lifecycle: setup, source: m})
 }
 
 const (
@@ -79,7 +81,7 @@ func (m *Manager) dialInboxSession(ctx context.Context, settings config.RuntimeS
 	deadline, _ := attemptCtx.Deadline()
 	setup := websocketSessionSetup{
 		headers:   dial.headers,
-		lifecycle: lifecycleSetup{handler: handler, inboxID: m.endpoint.tunnelID, deadline: deadline},
+		lifecycle: lifecycleSetup{handler: handler, ready: &readyHandshake{inboxID: m.endpoint.tunnelID, deadline: deadline}},
 	}
 	result, err := dialSessionWithHeaders(attemptCtx, dial.wsURL, settings, &setup)
 	if err != nil {
@@ -137,6 +139,7 @@ func classifyInboxDialError(response *http.Response, err error) error {
 // websocketSessionSetup is what one session dial sends and expects: the
 // request headers and the optional lifecycle handler.
 type websocketSessionSetup struct {
+	source    *Manager
 	headers   http.Header
 	lifecycle lifecycleSetup
 }
@@ -151,7 +154,20 @@ func dialSessionWithHeaders(ctx context.Context, wsURL string, settings config.R
 	if err != nil {
 		return result, err
 	}
+	var group *parallelSession
+	if setup.source != nil && setup.headers.Get(handoffHeader) == handoffFeature && resp != nil && resp.Header.Get(handoffHeader) == handoffFeature {
+		group = newParallelSession(setup.source, setup.lifecycle.handler)
+		setup.lifecycle.offer = group.offer
+	}
 	resources, err := initializeSession(conn, settings, setup.lifecycle)
+	if group != nil {
+		if err != nil {
+			group.cancel()
+		} else {
+			group.bind(resources)
+			resources = &sessionResources{sess: group}
+		}
+	}
 	stopCancellation()
 	if err == nil && ctx.Err() != nil {
 		resources.close()

@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -443,7 +444,8 @@ func closeWriteIfPossible(c net.Conn) {
 func closeWriteOrClose(stream io.ReadWriteCloser) {
 	type closeWriter interface{ CloseWrite() error }
 	if cw, ok := stream.(closeWriter); ok {
-		if err := cw.CloseWrite(); err != nil {
+		// Interrupting the session can close the stream before the backend sends EOF.
+		if err := cw.CloseWrite(); err != nil && !errors.Is(err, io.ErrClosedPipe) && !errors.Is(err, net.ErrClosed) {
 			log.Printf("closeWriteOrClose: %v", err)
 		}
 		return

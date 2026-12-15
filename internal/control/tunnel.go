@@ -229,7 +229,7 @@ func rewriteIngressPublicURL(serverURL, publicURL string) string {
 }
 
 // DeleteTunnelWithClient sends DELETE /api/tunnels?id=<id> using the given client.
-// Best-effort cleanup to avoid orphan tunnels when startup fails after creation.
+// It cleans up an owned tunnel on local exit or startup failure and logs the result.
 // It keeps ctx values but not its cancellation, since cleanup usually runs after
 // the serve context is canceled.
 func DeleteTunnelWithClient(ctx context.Context, serverURL, tunnelID string, client *http.Client, bearer, csrf string) {
@@ -242,7 +242,6 @@ func (a requestAuth) deleteTunnel(ctx context.Context, serverURL, tunnelID strin
 		return
 	}
 	displayID := support.SanitizeTerminalText(tunnelID)
-	out.Printf("[WARN] attempting cleanup of tunnel %s", displayID)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	params := url.Values{}

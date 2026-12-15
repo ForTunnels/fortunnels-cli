@@ -231,6 +231,30 @@ func tcpBridgeTestPair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
 	return conn, peer
 }
 
+type halfCloseStream struct {
+	mockReadWriteCloser
+	err error
+}
+
+func (s *halfCloseStream) CloseWrite() error { return s.err }
+
+func TestCloseWriteOrCloseLogsOnlyUnexpectedFailures(t *testing.T) {
+	logs := captureLogs(t)
+	for _, err := range []error{nil, io.ErrClosedPipe, &net.OpError{Op: "close", Err: net.ErrClosed}} {
+		stream := &halfCloseStream{err: err}
+		closeWriteOrClose(stream)
+		assert.False(t, stream.closed, "half-close must leave the read side open")
+		assert.Empty(t, logs.String())
+	}
+
+	closeWriteOrClose(&halfCloseStream{err: io.ErrShortWrite})
+	assert.Contains(t, logs.String(), "closeWriteOrClose: "+io.ErrShortWrite.Error())
+
+	stream := &mockReadWriteCloser{}
+	closeWriteOrClose(stream)
+	assert.True(t, stream.closed, "streams without CloseWrite require a full close")
+}
+
 func TestBridgeStreamAndBackend_HalfCloseIdleTimeoutCompletes(t *testing.T) {
 	previous := halfCloseIdleTimeout
 	halfCloseIdleTimeout = 100 * time.Millisecond
