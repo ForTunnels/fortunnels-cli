@@ -141,7 +141,7 @@ func readLifecycleFrames(reader *bufio.Reader, setup lifecycleSetup) {
 		if (setup.ready != nil && setup.ready.inboxID != "" && record.TunnelID != setup.ready.inboxID) || (setup.tunnelID != "" && record.TunnelID == "") {
 			continue
 		}
-		if record.Event == handoffFeature && setup.offer != nil && record.TunnelID == setup.tunnelID {
+		if (record.Event == handoffFeature || record.Event == moveFeature) && setup.offer != nil && record.TunnelID == setup.tunnelID {
 			setup.offer(line)
 			continue
 		}
@@ -187,12 +187,15 @@ type parallelSession struct {
 }
 
 type parallelState struct {
-	mu         sync.Mutex
-	source     *sessionResources
-	next       *sessionResources
-	connecting bool
-	ended      bool
-	closeOnce  sync.Once
+	mu          sync.Mutex
+	source      *sessionResources
+	next        *sessionResources
+	connecting  bool
+	moveEnabled bool
+	moving      chan struct{}
+	opening     int
+	ended       bool
+	closeOnce   sync.Once
 }
 
 // Only the authenticated host from the initial configuration can receive
@@ -212,11 +215,18 @@ func (h *parallelSession) offer(line string) {
 		return
 	}
 	var o handoffOffer
-	if json.Unmarshal([]byte(line), &o) != nil || o.Event != handoffFeature || o.ID != h.endpoint.tunnelID || o.Source != 0 || o.Destination <= o.Source {
+	if json.Unmarshal([]byte(line), &o) != nil || o.ID != h.endpoint.tunnelID {
 		return
 	}
 	raw, err := base64.RawURLEncoding.Strict().DecodeString(o.Grant)
 	if err != nil || len(raw) != 32 {
+		return
+	}
+	if o.Event == moveFeature && o.Source > 0 && o.Destination == 0 {
+		offerMove(h, o)
+		return
+	}
+	if o.Event != handoffFeature || o.Source != 0 || o.Destination <= o.Source {
 		return
 	}
 	h.mu.Lock()
@@ -243,12 +253,18 @@ func (h *parallelSession) dial(o handoffOffer) (*sessionResources, error) {
 	u.RawQuery = q.Encode()
 	d.headers.Set(handoffHeader, handoffFeature)
 	d.headers.Set(handoffGrant, o.Grant)
+	d.headers.Set(moveHeader, moveFeature)
 	d.headers.Set(handoffGeneration, strconv.FormatInt(o.Destination, 10))
 	ctx, cancel := context.WithTimeout(h.ctx, 15*time.Second)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
-	setup := lifecycleSetup{handler: h.handler, tunnelID: o.ID, ready: &readyHandshake{deadline: deadline, expected: o.Destination}}
+	setup := lifecycleSetup{handler: h.handler, tunnelID: o.ID, offer: h.offer, ready: &readyHandshake{deadline: deadline, expected: o.Destination}}
 	result, err := dialSessionWithHeaders(ctx, u.String(), h.settings, &websocketSessionSetup{headers: d.headers, lifecycle: setup})
+	if err == nil && result.response != nil {
+		h.mu.Lock()
+		h.moveEnabled = result.response.Header.Get(moveHeader) == moveFeature
+		h.mu.Unlock()
+	}
 	return result.resources, err
 }
 
@@ -312,10 +328,26 @@ func (h *parallelSession) drain() {
 		case <-ticker.C:
 		}
 	}
-	h.closeSource()
+	// Once the rolling owner has drained, its successor becomes the sole
+	// source for future gateway upgrades. Close owns both if it won this race.
+	h.mu.Lock()
+	if h.next == nil {
+		h.mu.Unlock()
+		return
+	}
+	old := h.source
+	h.source, h.next = h.next, nil
+	h.ended = false
+	h.mu.Unlock()
+	old.close()
 }
 
-func (h *parallelSession) closeSource() { h.closeOnce.Do(h.source.close) }
+func (h *parallelSession) closeSource() {
+	h.mu.Lock()
+	source := h.source
+	h.mu.Unlock()
+	h.closeOnce.Do(source.close)
+}
 
 func (h *parallelSession) accept(r *sessionResources) {
 	for {
@@ -334,10 +366,10 @@ func (h *parallelSession) accept(r *sessionResources) {
 	defer h.mu.Unlock()
 	if r == h.source {
 		h.ended = true
-		if h.next == nil || h.next.sess.IsClosed() {
+		if h.moving == nil && (h.next == nil || h.next.sess.IsClosed()) {
 			h.cancel()
 		}
-	} else if h.ended {
+	} else if r == h.next && h.ended {
 		h.cancel()
 	}
 }
@@ -353,12 +385,27 @@ func (h *parallelSession) AcceptStream() (*smux.Stream, error) {
 
 func (h *parallelSession) OpenStream() (*smux.Stream, error) {
 	h.mu.Lock()
+	for h.moving != nil {
+		done := h.moving
+		h.mu.Unlock()
+		select {
+		case <-h.ctx.Done():
+			return nil, io.ErrClosedPipe
+		case <-done:
+		}
+		h.mu.Lock()
+	}
 	current := h.source
 	if h.next != nil {
 		current = h.next
 	}
+	h.opening++
 	h.mu.Unlock()
-	return current.sess.OpenStream()
+	stream, err := current.sess.OpenStream()
+	h.mu.Lock()
+	h.opening--
+	h.mu.Unlock()
+	return stream, err
 }
 
 func (h *parallelSession) IsClosed() bool { return h.ctx.Err() != nil }
