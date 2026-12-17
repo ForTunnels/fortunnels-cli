@@ -5,6 +5,7 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"net"
 	"net/http"
@@ -38,6 +39,8 @@ type Watcher struct {
 	out        Output
 	onTerminal func(error)
 	tunnelID   string
+	notices    *ClientNotices
+	trusted    bool
 }
 
 func NewWatcher(out Output) *Watcher {
@@ -53,6 +56,18 @@ func NewLifecycleWatcher(out Output, onTerminal func(error)) *Watcher {
 	return w
 }
 
+// LifecyclePoll watches one tunnel. Only a client that created a tunnel with
+// an explicit --url sets ReservedURL and OwnerID from the creation response.
+type LifecyclePoll struct {
+	Client      *http.Client
+	ServerURL   string
+	ID          string
+	Bearer      string
+	ReservedURL string
+	OwnerID     int64
+	Notices     *ClientNotices
+}
+
 // RunLifecycleWatch feeds terminal control-plane events to the shared CLI
 // coordinator. It owns the WebSocket until the command is canceled or the
 // server sends a terminal event.
@@ -63,10 +78,19 @@ func RunLifecycleWatch(
 	runtime config.RuntimeSettings,
 	onTerminal func(error),
 ) {
+	poll := LifecyclePoll{Client: httpClient, ServerURL: serverURL, ID: tunnelID, Bearer: bearer}
+	poll.Watch(ctx, runtime, onTerminal)
+}
+
+// Watch consumes advice on normal subscription acknowledgements, using the
+// same service, audience and startup latch as the fallback status poll.
+func (p *LifecyclePoll) Watch(ctx context.Context, runtime config.RuntimeSettings, onTerminal func(error)) {
 	w := NewLifecycleWatcher(nil, onTerminal)
-	w.tunnelID = tunnelID
+	w.notices = p.Notices
+	w.trusted = protocolv1.TrustClientSupport(p.ServerURL)
+	w.tunnelID = p.ID
 	runLifecycleRetries(ctx, func(ctx context.Context) lifecycleAttemptResult {
-		return w.lifecycleWatchAttempt(ctx, httpClient, serverURL, tunnelID, bearer, runtime)
+		return w.lifecycleWatchAttempt(ctx, p.Client, p.ServerURL, p.ID, p.Bearer, runtime)
 	}, waitLifecycleRetry)
 }
 
@@ -157,6 +181,12 @@ func (w *Watcher) watchLifecycleConnection(
 	defer stopDialCancellation()
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusForbidden && w.trusted && w.onTerminal != nil {
+			if refusal := protocolv1.ReadClientRefusal(resp.Body); refusal != nil {
+				w.onTerminal(refusal)
+				return true, nil
+			}
+		}
 	}
 	if err != nil {
 		return false, err
@@ -251,17 +281,6 @@ func RunFallbackLifecyclePollerWithReasonContext(
 	poll.Run(ctx, onTerminal, interval)
 }
 
-// LifecyclePoll watches one tunnel. Only a client that created a tunnel with
-// an explicit --url sets ReservedURL and OwnerID from the creation response.
-type LifecyclePoll struct {
-	Client      *http.Client
-	ServerURL   string
-	ID          string
-	Bearer      string
-	ReservedURL string
-	OwnerID     int64
-}
-
 // Run reports the first terminal outcome and stops when the serving context ends.
 func (p *LifecyclePoll) Run(ctx context.Context, onTerminal func(error), interval time.Duration) {
 	poll := *p
@@ -279,7 +298,7 @@ func (p *LifecyclePoll) Run(ctx context.Context, onTerminal func(error), interva
 				authRejections = 0
 				continue
 			}
-			if isAuthRejection(result.statusCode) {
+			if isAuthRejection(result.statusCode) && !protocolv1.IsClientRefusal(result.reason) {
 				// A proxy or WAF can answer one poll with 401/403 while the
 				// tunnel is fine; only a repeated rejection means removal.
 				authRejections++
@@ -301,51 +320,48 @@ func isAuthRejection(statusCode int) bool {
 	return statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden
 }
 
-func trafficQuotaErrorFromPayload(payload protocolv1.TunnelListResponse, tunnelID string) error {
+func trafficQuotaErrorFromPayload(payload *protocolv1.TunnelListResponse, tunnelID string) error {
 	for i := range payload.Tunnels {
 		tunnel := &payload.Tunnels[i]
 		if tunnelID != "" && tunnel.ID != "" && tunnel.ID != tunnelID {
 			continue
 		}
-		if tunnel.LimitIndicators == nil {
-			continue
+		if err := trafficQuotaError(tunnel.LimitIndicators); err != nil {
+			return err
 		}
-		indicators := tunnel.LimitIndicators
-		monthlyIndicators := []protocolv1.MonthlyEgressLimitIndicator{
-			indicators.MonthlyTraffic,
-			indicators.MonthlyEgress,
-		}
-		trafficExhausted := indicators.Traffic.State == protocolv1.LimitIndicatorStateExhausted
-		monthlyExhausted := false
-		resetAt := time.Time{}
-		for _, monthly := range monthlyIndicators {
-			if monthly.State != protocolv1.LimitIndicatorStateExhausted {
-				continue
-			}
-			monthlyExhausted = true
-			if monthly.ResetAt != nil {
-				resetAt = monthly.ResetAt.UTC()
-			}
-			break
-		}
-		if !trafficExhausted && !monthlyExhausted {
-			continue
-		}
-		if trafficExhausted && !monthlyExhausted {
-			for _, monthly := range monthlyIndicators {
-				if monthly.ResetAt == nil {
-					continue
-				}
-				resetAt = monthly.ResetAt.UTC()
-				break
-			}
-		}
-		return &TrafficQuotaError{ResetAt: resetAt}
 	}
 	return nil
 }
 
-func tunnelStatusFromPayload(response protocolv1.TunnelListResponse) string {
+// An exhausted monthly indicator takes precedence over a reset timestamp
+// supplied for a non-exhausted period. Older servers use monthly_egress.
+func trafficQuotaError(indicators *protocolv1.LimitIndicators) error {
+	if indicators == nil {
+		return nil
+	}
+	monthlyIndicators := [...]protocolv1.MonthlyEgressLimitIndicator{indicators.MonthlyTraffic, indicators.MonthlyEgress}
+	var firstReset *time.Time
+	for _, monthly := range monthlyIndicators {
+		if monthly.State == protocolv1.LimitIndicatorStateExhausted {
+			if monthly.ResetAt != nil {
+				return &TrafficQuotaError{ResetAt: monthly.ResetAt.UTC()}
+			}
+			return &TrafficQuotaError{}
+		}
+		if firstReset == nil {
+			firstReset = monthly.ResetAt
+		}
+	}
+	if indicators.Traffic.State == protocolv1.LimitIndicatorStateExhausted {
+		if firstReset != nil {
+			return &TrafficQuotaError{ResetAt: firstReset.UTC()}
+		}
+		return &TrafficQuotaError{}
+	}
+	return nil
+}
+
+func tunnelStatusFromPayload(response *protocolv1.TunnelListResponse) string {
 	if response.Status != "" {
 		return response.Status
 	}
@@ -390,6 +406,11 @@ func (w *Watcher) handleControlMessage(
 		if support.TerminalEvent(msg.Type, &payload) {
 			logDebug("terminal event reason=%s", support.SanitizeTerminalText(payload.Reason))
 			terminalErr := LifecycleError(&payload)
+			if w.trusted && payload.TunnelID == w.tunnelID && msg.Type == protocolv1.EventTunnelClosed {
+				if refusal := protocolv1.ClientRefusal(payload.Reason); refusal != nil {
+					terminalErr = refusal
+				}
+			}
 			if w.onTerminal != nil {
 				w.onTerminal(terminalErr)
 			} else {
@@ -405,10 +426,24 @@ func (w *Watcher) handleControlMessage(
 			}
 		}
 	case protocolv1.MessageTypeSubscribed:
+		var ack struct {
+			protocolv1.SubscribePayload
+			ClientSupport json.RawMessage `json:"client_support,omitempty"`
+		}
+		if w.trusted && msg.DecodePayload(&ack) == nil && ack.TunnelID == w.tunnelID {
+			w.notices.observe(ack.ClientSupport)
+		}
 		notifyAckReceived(ackCh)
 		updateFallbackInterval(intervalCh, defaultWatchInterval)
 		w.out.Printf("%sMessage: %s\n", support.TerminalEmoji("📨 "), support.SanitizeTerminalText(msg.Type))
 	case protocolv1.MessageTypeError:
+		if w.trusted && w.onTerminal != nil {
+			if refusal := protocolv1.DecodeClientRefusal(msg.Payload); refusal != nil {
+				w.onTerminal(refusal)
+				doneOnce.Do(func() { close(done) })
+				return true
+			}
+		}
 		var payload protocolv1.ErrorPayload
 		if err := msg.DecodePayload(&payload); err == nil && payload.Message != "" {
 			w.out.Printf("%sError: %s\n", support.TerminalEmoji("❌ "), support.SanitizeTerminalText(payload.Message))

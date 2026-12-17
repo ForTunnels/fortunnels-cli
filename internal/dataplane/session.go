@@ -50,6 +50,9 @@ func createDataPlaneSessionWithFeatures(
 		defer resp.Body.Close()
 	}
 	if err != nil {
+		if refusal := upgradeRefusal(resp, dial.wsURL); refusal != nil {
+			return nil, dataPlaneFeatures{}, nil, refusal
+		}
 		if rejected := dialRejectionError(resp, authToken); rejected != nil {
 			return nil, dataPlaneFeatures{}, nil, rejected
 		}

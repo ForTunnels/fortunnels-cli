@@ -68,7 +68,7 @@ func TestTrafficQuotaCanonicalIndicatorIsTerminal(t *testing.T) {
 		}},
 	}
 
-	err := trafficQuotaErrorFromPayload(payload, "tunnel-1")
+	err := trafficQuotaErrorFromPayload(&payload, "tunnel-1")
 	var quotaErr *TrafficQuotaError
 	require.ErrorAs(t, err, &quotaErr)
 	require.True(t, quotaErr.ResetAt.Equal(resetAt))
@@ -88,7 +88,7 @@ func TestTrafficQuota_CurrentIndicatorWithoutLegacyAlias(t *testing.T) {
 		}},
 	}
 
-	err := trafficQuotaErrorFromPayload(payload, "tunnel-1")
+	err := trafficQuotaErrorFromPayload(&payload, "tunnel-1")
 	var quotaErr *TrafficQuotaError
 	require.ErrorAs(t, err, &quotaErr)
 	require.True(t, quotaErr.ResetAt.Equal(resetAt))

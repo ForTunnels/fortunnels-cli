@@ -32,19 +32,21 @@ func runInboxAttachment(cfg *config.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	client := ctrl.NewInboxAttachmentClient(cfg.ServerURL, httpClient, bearer, csrf)
+	client.ClientVersion = version
+	client.Notices = ctrl.NewClientNotices(cfg.ServerURL, version)
 	watch := &tunnelWatch{cfg: cfg, id: cfg.TunnelID, client: httpClient, bearer: bearer}
 	return serveInboxAttachment(ctx, client, watch, ctrl.StdOutput{})
 }
 
 type inboxAttachment struct {
-	client           ctrl.InboxAttachmentClient
+	attach           func(context.Context, string) (*ctrl.InboxAttachment, error)
 	selection        config.TunnelSelection
 	protocol, target string
 	publicURL        string
 }
 
 func (a *inboxAttachment) grant(ctx context.Context) (http.Header, bool, error) {
-	grant, err := a.client.Attach(ctx, a.selection.TunnelID)
+	grant, err := a.attach(ctx, a.selection.TunnelID)
 	if err != nil {
 		return nil, ctrl.IsAttachmentRetryable(err), err
 	}
@@ -60,16 +62,16 @@ func (a *inboxAttachment) grant(ctx context.Context) (http.Header, bool, error) 
 	return grant.Headers, false, nil
 }
 
-func serveInboxAttachment(ctx context.Context, client ctrl.InboxAttachmentClient, watch *tunnelWatch, out ctrl.Output) error {
+func serveInboxAttachment(ctx context.Context, client *ctrl.InboxAttachmentClient, watch *tunnelWatch, out ctrl.Output) error {
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	terminal := ctrl.NewTerminalCoordinator(nil, cancel)
 	cfg := *watch.cfg
-	attachment := inboxAttachment{client: client, selection: cfg.TunnelSelection}
+	attachment := inboxAttachment{attach: client.Attach, selection: cfg.TunnelSelection}
 	incoming := incomingTunnel(&cfg, &ctrl.TunnelResponse{ID: watch.id}, "")
 	manager := dp.NewInboxAttachmentManager(incoming, cfg.RuntimeSettings(), attachment.grant)
 	defer manager.Close()
-	manager.SetLifecycleHandler(lifecycleSignal(terminal))
+	manager.SetLifecycleHandler(tunnelLifecycleSignal(terminal, cfg.ServerURL))
 	if _, err := manager.EnsureSessionContext(serveCtx); err != nil {
 		if terminal.Err() != nil {
 			return terminal.ExitError()
@@ -84,6 +86,6 @@ func serveInboxAttachment(ctx context.Context, client ctrl.InboxAttachmentClient
 		support.TerminalEmoji("🆔 "), watch.id)
 	cfg.Protocol, cfg.TargetAddr = attachment.protocol, attachment.target
 	incoming.Manager, incoming.Target = manager, cfg.TargetAddr
-	watchTunnel(serveCtx, terminal, watch)
+	watchTunnel(serveCtx, terminal, watch, client.Notices)
 	return waitForProtocol(serveCtx, terminal, serveIncomingTunnel(serveCtx, terminal, &cfg, incoming), serveExit{})
 }

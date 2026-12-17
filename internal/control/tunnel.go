@@ -140,6 +140,11 @@ func createTunnelRequest(ctx context.Context, input *CreateRequest) (*CreatedTun
 	if resp.StatusCode != http.StatusCreated {
 		// Bound hostile or accidental server bodies before parsing or displaying.
 		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxTunnelErrorBodyBytes+1)) //nolint:errcheck // best-effort body
+		if resp.StatusCode == http.StatusForbidden && len(bodyBytes) <= maxTunnelErrorBodyBytes && protocolv1.TrustClientSupport(input.ServerURL) {
+			if refusal := protocolv1.DecodeClientRefusal(bodyBytes); refusal != nil {
+				return nil, refusal
+			}
+		}
 		if len(bodyBytes) > maxTunnelErrorBodyBytes {
 			bodyBytes = bodyBytes[:maxTunnelErrorBodyBytes]
 		}
@@ -148,12 +153,14 @@ func createTunnelRequest(ctx context.Context, input *CreateRequest) (*CreatedTun
 
 	var result struct {
 		CreatedTunnel
-		RawGuidance json.RawMessage `json:"guidance"`
+		ClientSupport json.RawMessage `json:"client_support,omitempty"`
+		RawGuidance   json.RawMessage `json:"guidance"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTunnelResponseBytes)).Decode(&result); err != nil {
 		return nil, err
 	}
 
+	input.Notices.observe(result.ClientSupport)
 	result.Guidance = support.ServerText(result.RawGuidance)
 	return &result.CreatedTunnel, nil
 }

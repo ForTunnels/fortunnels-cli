@@ -49,6 +49,11 @@ func (p *LifecyclePoll) check(parent context.Context) pollResult {
 
 	// 401/403 from GET /api/tunnels?id=<id> means tunnel removed or access revoked for this session/token.
 	// One answer is reported as terminal here; the poll loop requires authFailureConfirmations in a row.
+	if resp.StatusCode == http.StatusForbidden && protocolv1.TrustClientSupport(p.ServerURL) {
+		if refusal := protocolv1.ReadClientRefusal(resp.Body); refusal != nil {
+			return pollResult{terminal: true, reason: refusal, statusCode: resp.StatusCode}
+		}
+	}
 	if isAuthRejection(resp.StatusCode) {
 		logDebug("%d from GET /api/tunnels → terminal (tunnel removed or access revoked)", resp.StatusCode)
 		return pollResult{terminal: true, statusCode: resp.StatusCode}
@@ -77,10 +82,13 @@ func (p *LifecyclePoll) decode(body io.Reader) pollResult {
 			return result
 		}
 	}
-	result.status = tunnelStatusFromPayload(payload)
+	if payload.Exists {
+		p.Notices.observe(payload.ClientSupport)
+	}
+	result.status = tunnelStatusFromPayload(&payload)
 	outcome := support.DecodeOutcome(wire.RawOutcome, false)
 	if outcome == nil {
-		result.reason = trafficQuotaErrorFromPayload(payload, p.ID)
+		result.reason = trafficQuotaErrorFromPayload(&payload, p.ID)
 		result.terminal = result.reason != nil || !payload.Exists || result.status == StatusExpired
 	} else if outcome.Action != protocolv1.ActionContinue {
 		result.terminal = true

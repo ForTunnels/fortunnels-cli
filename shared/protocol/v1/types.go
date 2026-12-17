@@ -172,9 +172,10 @@ const (
 )
 
 type TunnelAttachmentResponse struct {
-	Tunnel           Tunnel `json:"tunnel"`
-	DPAuth           string `json:"dp_auth"`
-	AttachmentTicket string `json:"attachment_ticket"`
+	ClientSupport    json.RawMessage `json:"client_support,omitempty"`
+	Tunnel           Tunnel          `json:"tunnel"`
+	DPAuth           string          `json:"dp_auth"`
+	AttachmentTicket string          `json:"attachment_ticket"`
 }
 
 type TunnelAttachmentEvent struct {
@@ -198,6 +199,7 @@ type TunnelPatchRequest struct {
 // Count is the number of tunnels in this JSON payload (current page size).
 // Total is the total row count for the list scope (admin global, user-owned, or guest); set for all paginated GET /api/tunnels lists.
 type TunnelListResponse struct {
+	ClientSupport json.RawMessage `json:"client_support,omitempty"`
 	// Outcome is present only for a single tunnel lookup.
 	Outcome *LifecycleOutcome `json:"outcome,omitempty"`
 	// Exists must serialize when false (no omitempty) so GET /api/tunnels?id=... can signal not found.

@@ -148,6 +148,9 @@ func dialSessionWithHeaders(ctx context.Context, wsURL string, settings config.R
 	conn, resp, stopCancellation, err := dialWebSocketContext(ctx, wsURL, setup.headers)
 	defer stopCancellation()
 	if resp != nil && resp.Body != nil {
+		if refusal := upgradeRefusal(resp, wsURL); refusal != nil {
+			err = refusal
+		}
 		_ = resp.Body.Close()
 	}
 	result := websocketDialResult{response: resp}
@@ -175,6 +178,15 @@ func dialSessionWithHeaders(ctx context.Context, wsURL string, settings config.R
 	}
 	result.resources = resources
 	return result, err
+}
+
+func upgradeRefusal(resp *http.Response, wsURL string) error {
+	if resp != nil && resp.StatusCode == http.StatusForbidden && resp.Body != nil && protocolv1.TrustClientSupport(wsURL) {
+		if refusal := protocolv1.ReadClientRefusal(resp.Body); refusal != nil {
+			return permanentError{refusal}
+		}
+	}
+	return nil
 }
 
 type wsKeepaliveConn interface {

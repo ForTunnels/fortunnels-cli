@@ -22,6 +22,14 @@ choco install fortunnels
 
 Without a package manager, [download a binary](https://fortunnels.ru/#downloads) for your OS and architecture. Extract it and put `fortunnels` (or `fortunnels.exe` on Windows) on your `PATH`. You can check the archive against [SHA256SUMS.txt](https://fortunnels.ru/landing-assets/downloads/SHA256SUMS.txt).
 
+### Client version support
+
+We guarantee compatibility for an older client for three calendar months from publication of the replacement that removes the need for special compatibility measures. Unrelated releases do not start this period. Support does not end automatically. If we end support, new connections and reconnections may be refused. You are responsible for updating your client.
+
+We may revoke a version early only for a critical security issue, a demonstrated risk of data corruption or loss, or a serious threat to service stability or other users. This requires an explicit operator decision, a recorded reason and a verified working replacement.
+
+[Download the current client](https://fortunnels.ru/#downloads)
+
 ## 2. Open your first tunnel
 
 Start your web app on port 8000, then run:

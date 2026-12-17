@@ -80,7 +80,7 @@ func startSessionWatch(t *testing.T, cfg *config.Config) (*watchSessionServer, *
 	t.Cleanup(cancel)
 	watchTunnel(ctx, ctrl.NewTerminalCoordinator(nil, cancel), &tunnelWatch{
 		cfg: cfg, client: client, bearer: bearer, id: "serving-tunnel",
-	})
+	}, nil)
 	synctest.Wait()
 	return server, client
 }

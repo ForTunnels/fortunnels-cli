@@ -55,11 +55,17 @@ func (c *TerminalCoordinator) Signal(err error) {
 		err = newTunnelRemovedError()
 	}
 	c.once.Do(func() {
-		reported := &reportedTerminalError{cause: err}
+		var reported error = &reportedTerminalError{cause: err}
+		// main writes upgrade instructions to stderr, separately from tunnel output.
+		if protocolv1.IsClientRefusal(err) {
+			reported = err
+		}
 		c.mu.Lock()
 		c.err = reported
 		c.mu.Unlock()
-		c.out.Println(err.Error())
+		if IsReportedTerminalError(reported) {
+			c.out.Println(err.Error())
+		}
 		if c.cancel != nil {
 			c.cancel()
 		}

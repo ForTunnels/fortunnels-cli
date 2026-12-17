@@ -94,6 +94,6 @@ func withReservationHint(err error) error {
 func newCreateRequest(cfg *config.Config, httpClient *http.Client, bearer, csrf string) *ctrl.CreateRequest {
 	return &ctrl.CreateRequest{
 		ServerURL: cfg.ServerURL, LocalAddr: cfg.TargetAddr, Protocol: cfg.Protocol, UserID: cfg.UserID,
-		URL: strings.TrimSpace(cfg.URL), Client: httpClient, Bearer: bearer, CSRF: csrf, ClientVersion: version,
+		URL: strings.TrimSpace(cfg.URL), Client: httpClient, Bearer: bearer, CSRF: csrf, ClientVersion: version, Notices: ctrl.NewClientNotices(cfg.ServerURL, version),
 	}
 }

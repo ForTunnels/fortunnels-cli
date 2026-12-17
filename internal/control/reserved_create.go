@@ -58,6 +58,7 @@ type CreateRequest struct {
 	CSRF   string
 	// ClientVersion is the optional diagnostic build identifier.
 	ClientVersion string
+	Notices       *ClientNotices
 }
 
 // InUseRetry bounds how long creation waits for a live session to release a reserved address.

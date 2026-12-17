@@ -20,25 +20,28 @@ import (
 
 // InboxAttachmentClient requests one-use grants with the owner's account.
 type InboxAttachmentClient struct {
-	serverURL string
-	auth      requestAuth
+	ClientVersion string
+	Notices       *ClientNotices
+	serverURL     string
+	auth          requestAuth
 }
 
 // NewInboxAttachmentClient binds the account to the configured server and
 // prevents request redirects from carrying its credentials elsewhere.
-func NewInboxAttachmentClient(serverURL string, client *http.Client, bearer, csrf string) InboxAttachmentClient {
+func NewInboxAttachmentClient(serverURL string, client *http.Client, bearer, csrf string) *InboxAttachmentClient {
 	var direct http.Client
 	if client != nil {
 		direct = *client
 	}
 	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return InboxAttachmentClient{serverURL: serverURL, auth: requestAuth{client: &direct, bearer: bearer, csrf: csrf}}
+	return &InboxAttachmentClient{serverURL: serverURL, auth: requestAuth{client: &direct, bearer: bearer, csrf: csrf}}
 }
 
 // InboxAttachment contains server-validated tunnel metadata and headers for one upgrade.
 type InboxAttachment struct {
 	Tunnel  TunnelResponse
 	Headers http.Header
+	advice  json.RawMessage
 }
 
 var (
@@ -51,7 +54,7 @@ var (
 )
 
 // Attach uses the fixed-origin owner endpoint without creating or mutating a tunnel.
-func (c InboxAttachmentClient) Attach(ctx context.Context, id string) (*InboxAttachment, error) {
+func (c *InboxAttachmentClient) Attach(ctx context.Context, id string) (*InboxAttachment, error) {
 	endpoint, err := c.origin()
 	if err != nil {
 		return nil, err
@@ -68,20 +71,27 @@ func (c InboxAttachmentClient) Attach(ctx context.Context, id string) (*InboxAtt
 	if requestErr != nil {
 		return nil, errAttachServer
 	}
+	if protocolv1.ValidClientVersion(c.ClientVersion) {
+		req.Header.Set(protocolv1.ClientVersionHeader, c.ClientVersion)
+	}
 	resp, err := c.auth.do(req)
 	if err != nil {
 		return nil, safeAttachTransportError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, attachmentResponseError(resp)
+		return nil, c.attachmentResponseError(resp)
 	}
 
 	headers := wsDialHeaders(c.auth.client, route, c.auth.bearer)
-	return decodeInboxAttachment(resp.Body, id, headers)
+	grant, err := decodeInboxAttachment(resp.Body, id, headers)
+	if err == nil {
+		c.Notices.observe(grant.advice)
+	}
+	return grant, err
 }
 
-func (c InboxAttachmentClient) origin() (*url.URL, error) {
+func (c *InboxAttachmentClient) origin() (*url.URL, error) {
 	if config.ValidateServerURL(c.serverURL) != nil {
 		return nil, errAttachServer
 	}
@@ -112,7 +122,7 @@ func decodeInboxAttachment(reader io.Reader, id string, headers http.Header) (*I
 	}
 	headers.Set(protocolv1.AttachmentHeader, grant.AttachmentTicket)
 	headers.Set("X-Fortunnels-DP-Auth", grant.DPAuth)
-	return &InboxAttachment{Tunnel: grant.Tunnel, Headers: headers}, nil
+	return &InboxAttachment{Tunnel: grant.Tunnel, Headers: headers, advice: grant.ClientSupport}, nil
 }
 
 func validInboxGrant(id string, grant *protocolv1.TunnelAttachmentResponse) bool {
@@ -126,7 +136,13 @@ func validGrantHeader(value string) bool {
 	return value != "" && !strings.ContainsFunc(value, func(r rune) bool { return r <= ' ' || r >= 0x7f })
 }
 
-func attachmentResponseError(resp *http.Response) error {
+func (c *InboxAttachmentClient) attachmentResponseError(resp *http.Response) error {
+	if resp.StatusCode == http.StatusForbidden && protocolv1.TrustClientSupport(c.serverURL) {
+		if refusal := protocolv1.ReadClientRefusal(resp.Body); refusal != nil {
+			return refusal
+		}
+	}
+
 	if resp.StatusCode == http.StatusConflict {
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxTunnelErrorBodyBytes+1))
 		if err == nil && len(body) <= maxTunnelErrorBodyBytes {

@@ -51,6 +51,9 @@ func (e *exitCodeError) Error() string { return e.err.Error() }
 func (e *exitCodeError) Unwrap() error { return e.err }
 
 func exitCodeFor(err error) int {
+	if protocolv1.IsClientRefusal(err) {
+		return 42
+	}
 	var codeErr *exitCodeError
 	if errors.As(err, &codeErr) {
 		return codeErr.code
@@ -84,7 +87,7 @@ func main() {
 
 	if err := runClientWorkflow(cfg); err != nil {
 		writeWorkflowError(os.Stderr, err)
-		os.Exit(1)
+		os.Exit(exitCodeFor(err))
 	}
 }
 
@@ -149,6 +152,9 @@ func runClientWorkflow(cfg *config.Config) error {
 func createForServing(ctx context.Context, cfg *config.Config, request *ctrl.CreateRequest) (*ctrl.CreatedTunnel, error) {
 	created, err := ctrl.CreateTunnelWithRetry(ctx, request, ctrl.DefaultInUseRetry(), nil)
 	if err != nil {
+		if protocolv1.IsClientRefusal(err) {
+			return nil, err
+		}
 		if authErr := auth.MapCreateTunnelAuthError(err, request.Bearer, cfg.TokenFromConfigFile, cfg.Protocol); authErr != nil {
 			return nil, fmt.Errorf("%sAuthentication failed: %w", clierrors.TerminalEmoji("❌ "), authErr)
 		}
@@ -189,7 +195,7 @@ func serveCreatedTunnel(interruptCtx context.Context, cfg *config.Config, reques
 		watch.reservedURL = tun.PublicURL
 		watch.ownerID = tun.UserID
 	}
-	watchTunnel(serveCtx, terminal, watch)
+	watchTunnel(serveCtx, terminal, watch, request.Notices)
 	if config.IsUDPReverseMode(cfg) && cfg.Protocol == "udp" {
 		strategy := dp.NewStrategy(
 			strings.ToLower(cfg.DataPlane), cfg.ServerURL, tun.ID, authToken,
@@ -219,7 +225,7 @@ type tunnelWatch struct {
 	ownerID     int64
 }
 
-func watchTunnel(ctx context.Context, terminal *ctrl.TerminalCoordinator, watch *tunnelWatch) {
+func watchTunnel(ctx context.Context, terminal *ctrl.TerminalCoordinator, watch *tunnelWatch, notices *ctrl.ClientNotices) {
 	cfg := watch.cfg
 	runtime := cfg.RuntimeSettings()
 	if watch.client != nil && watch.client.Jar != nil && watch.bearer == "" {
@@ -227,18 +233,18 @@ func watchTunnel(ctx context.Context, terminal *ctrl.TerminalCoordinator, watch 
 	}
 	poll := ctrl.LifecyclePoll{
 		Client: watch.client, ServerURL: cfg.ServerURL, ID: watch.id, Bearer: watch.bearer,
-		ReservedURL: watch.reservedURL, OwnerID: watch.ownerID,
+		Notices: notices, ReservedURL: watch.reservedURL, OwnerID: watch.ownerID,
 	}
 	go poll.Run(ctx, terminal.Signal, runtime.WatchInterval)
 	if cfg.WatchWS {
-		go ctrl.RunLifecycleWatch(ctx, watch.client, cfg.ServerURL, watch.id, watch.bearer, runtime, terminal.Signal)
+		go poll.Watch(ctx, runtime, terminal.Signal)
 	}
 }
 
 func serveIncomingTunnel(ctx context.Context, terminal *ctrl.TerminalCoordinator, cfg *config.Config, incoming *dp.IncomingTunnel) <-chan error {
 	errCh := make(chan error, 1)
 	runtime := cfg.RuntimeSettings()
-	onLifecycle := lifecycleSignal(terminal)
+	onLifecycle := tunnelLifecycleSignal(terminal, cfg.ServerURL)
 	switch cfg.Protocol {
 	case "udp":
 		go func() { errCh <- dp.StartDataPlaneServeIncomingUDPContext(ctx, incoming, runtime, nil, onLifecycle) }()
@@ -312,6 +318,9 @@ func waitForProtocol(ctx context.Context, terminal *ctrl.TerminalCoordinator, er
 	case <-terminal.Done():
 		return terminal.ExitError()
 	case err := <-errCh:
+		if protocolv1.IsClientRefusal(err) {
+			terminal.Signal(err)
+		}
 		if terminal.Err() != nil {
 			return terminal.ExitError()
 		}
@@ -334,6 +343,20 @@ func finishInterrupted(terminal *ctrl.TerminalCoordinator, exit serveExit) error
 		exit.onInterrupt()
 	}
 	return nil
+}
+
+func tunnelLifecycleSignal(terminal *ctrl.TerminalCoordinator, server string) func(protocolv1.LifecycleEventPayload) {
+	fallback := lifecycleSignal(terminal)
+	if !protocolv1.TrustClientSupport(server) {
+		return fallback
+	}
+	return func(payload protocolv1.LifecycleEventPayload) {
+		if refusal := protocolv1.ClientRefusal(payload.Reason); refusal != nil && payload.TunnelID != "" {
+			terminal.Signal(refusal)
+			return
+		}
+		fallback(payload)
+	}
 }
 
 func lifecycleSignal(terminal *ctrl.TerminalCoordinator) func(protocolv1.LifecycleEventPayload) {
