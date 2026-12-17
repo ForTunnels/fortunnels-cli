@@ -40,6 +40,7 @@ func (m *Manager) dialSession(ctx context.Context, settings config.RuntimeSettin
 	setup := lifecycleSetup{handler: handler, tunnelID: m.endpoint.tunnelID}
 	if handler != nil && handoffAllowed(wsURL, headers) {
 		headers.Set(handoffHeader, handoffFeature)
+		headers.Set(moveHeader, moveFeature)
 	}
 	return dialSessionWithHeaders(ctx, wsURL, settings, &websocketSessionSetup{headers: headers, lifecycle: setup, source: m})
 }
@@ -158,8 +159,9 @@ func dialSessionWithHeaders(ctx context.Context, wsURL string, settings config.R
 		return result, err
 	}
 	var group *parallelSession
-	if setup.source != nil && setup.headers.Get(handoffHeader) == handoffFeature && resp != nil && resp.Header.Get(handoffHeader) == handoffFeature {
+	if setup.source != nil && resp != nil && parallelNegotiated(setup.headers, resp.Header) {
 		group = newParallelSession(setup.source, setup.lifecycle.handler)
+		group.moveEnabled = setup.headers.Get(moveHeader) == moveFeature && resp.Header.Get(moveHeader) == moveFeature
 		setup.lifecycle.offer = group.offer
 	}
 	resources, err := initializeSession(conn, settings, setup.lifecycle)
@@ -279,4 +281,104 @@ func sleepReconnectBackoffContext(ctx context.Context, stopped func() bool, d ti
 			return false
 		}
 	}
+}
+
+const (
+	moveFeature = "gateway-move-v1"
+	moveHeader  = "X-Fortunnels-Gateway-Move"
+	moveTicket  = "X-Fortunnels-Gateway-Ticket"
+)
+
+func parallelNegotiated(req, resp http.Header) bool {
+	return req.Get(moveHeader) == moveFeature && resp.Get(moveHeader) == moveFeature ||
+		req.Get(handoffHeader) == handoffFeature && resp.Get(handoffHeader) == handoffFeature
+}
+
+// offerMove reserves a second transport while the existing session continues
+// to accept streams. Only the lifecycle stream may be open at the cutover.
+func offerMove(h *parallelSession, o handoffOffer) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.moveEnabled || h.connecting || h.ended || h.next != nil || h.opening != 0 || h.ctx.Err() != nil {
+		return
+	}
+	counter, ok := h.source.sess.(interface{ NumStreams() int })
+	if !ok || counter.NumStreams() != 1 {
+		return
+	}
+	h.connecting = true
+	h.moving = make(chan struct{})
+	go h.rotate(o)
+}
+
+// rotate keeps the logical session alive if the old transport closes while
+// the prepared successor waits for exclusive ownership of the gateway.
+func (h *parallelSession) rotate(o handoffOffer) {
+	next, err := dialMove(h, o)
+	h.mu.Lock()
+	h.connecting = false
+	close(h.moving)
+	h.moving = nil
+	if err != nil || h.ctx.Err() != nil {
+		if h.ended {
+			h.cancel()
+		}
+		h.mu.Unlock()
+		if next != nil {
+			next.close()
+		}
+		return
+	}
+	old := h.source
+	h.source = next
+	h.ended = false
+	h.mu.Unlock()
+	go h.accept(next)
+	old.close()
+}
+
+// dialMove always reuses the configured server and credential. The grant
+// cannot change the destination, URL scheme, or identity of the tunnel.
+func dialMove(h *parallelSession, o handoffOffer) (*sessionResources, error) {
+	d, err := h.endpoint.dialParams()
+	if err != nil || !handoffAllowed(d.wsURL, d.headers) {
+		return nil, errHandoffRejected
+	}
+	d.headers.Set(moveHeader, moveFeature)
+	d.headers.Set(moveTicket, o.Grant)
+	ctx, cancel := context.WithTimeout(h.ctx, time.Minute)
+	defer cancel()
+	ws, resp, stop, err := dialWebSocketContext(ctx, d.wsURL, d.headers)
+	defer stop()
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = ws.WriteMessage(websocket.TextMessage, []byte(o.Grant)); err != nil {
+		_ = ws.Close()
+		return nil, err
+	}
+	if !confirmMove(ws) {
+		_ = ws.Close()
+		return nil, errHandoffRejected
+	}
+	return initializeSession(ws, h.settings, lifecycleSetup{tunnelID: o.ID, handler: h.handler, offer: h.offer})
+}
+
+// confirmMove verifies that the receiving gateway can still reach this
+// connection when the last participant in the batch has arrived.
+func confirmMove(ws *websocket.Conn) bool {
+	ws.SetReadLimit(128)
+	defer ws.SetReadLimit(0)
+	kind, data, err := ws.ReadMessage()
+	if err != nil || kind != websocket.TextMessage || string(data) != "prepare" {
+		return false
+	}
+	if ws.WriteMessage(websocket.TextMessage, []byte("ready")) != nil {
+		return false
+	}
+	kind, data, err = ws.ReadMessage()
+	return err == nil && kind == websocket.TextMessage && string(data) == moveFeature
 }

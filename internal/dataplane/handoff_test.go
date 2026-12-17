@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -33,15 +34,22 @@ type handoffServer struct {
 	grant     string
 	connected chan handoffPeer
 	reject    atomic.Bool
+	move      chan chan bool
 }
 
 func (s *handoffServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	t := s.t
-	assert.Equal(t, handoffFeature, r.Header.Get(handoffHeader))
+	if s.move == nil {
+		assert.Equal(t, handoffFeature, r.Header.Get(handoffHeader))
+	} else {
+		assert.Equal(t, moveFeature, r.Header.Get(moveHeader))
+	}
 	assert.Equal(t, "dp-secret", r.Header.Get(headerDataPlaneAuth))
 	assert.Equal(t, "original", r.URL.Query().Get("tunnel_id"))
 	response := http.Header{}
-	if r.URL.Query().Get("mode") == "handoff" {
+	if s.move != nil {
+		response.Set(moveHeader, moveFeature)
+	} else if r.URL.Query().Get("mode") == "handoff" {
 		assert.Equal(t, s.grant, r.Header.Get(handoffGrant))
 		assert.Equal(t, "2", r.Header.Get(handoffGeneration))
 		if s.reject.Load() {
@@ -57,6 +65,9 @@ func (s *handoffServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	if ticket := r.Header.Get(moveTicket); ticket != "" && !s.stageMove(conn, ticket) {
+		return
+	}
 	sess, err := smux.Server(wsconn.NewWSConn(conn), smux.DefaultConfig())
 	if !assert.NoError(t, err) {
 		return
@@ -155,4 +166,77 @@ func TestHandoffFailedDestinationPreservesOriginal(t *testing.T) {
 	require.Eventually(t, func() bool { group.mu.Lock(); defer group.mu.Unlock(); return !group.connecting && group.next == nil }, time.Second, time.Millisecond)
 	out, in := handoffStream(t, first, client)
 	verifyHandoffStream(t, out, in, "original")
+}
+
+func (s *handoffServer) stageMove(ws *websocket.Conn, ticket string) bool {
+	t := s.t
+	assert.Equal(t, s.grant, ticket)
+	for _, expected := range []string{ticket, "ready"} {
+		kind, proof, err := ws.ReadMessage()
+		if err != nil {
+			t.Errorf("reading proof: %v", err)
+			return false
+		}
+		if !assert.Equal(t, websocket.TextMessage, kind) || !assert.Equal(t, expected, string(proof)) {
+			return false
+		}
+		if expected == ticket && ws.WriteMessage(websocket.TextMessage, []byte("prepare")) != nil {
+			return false
+		}
+	}
+	decision := make(chan bool, 1)
+	select {
+	case s.move <- decision:
+	case <-time.After(5 * time.Second):
+		return false
+	}
+	select {
+	case commit := <-decision:
+		return commit && ws.WriteMessage(websocket.TextMessage, []byte(moveFeature)) == nil
+	case <-time.After(5 * time.Second):
+		return false
+	}
+}
+
+func TestGatewayMoveRetryAndRepeat(t *testing.T) {
+	server := &handoffServer{t: t, grant: base64.RawURLEncoding.EncodeToString(make([]byte, 32)), connected: make(chan handoffPeer, 2), move: make(chan chan bool)}
+	ws := httptest.NewServer(server)
+	t.Cleanup(ws.Close)
+	m := NewManager(ws.URL, "original", "dp-secret", time.Millisecond, time.Second, managerTestSettings())
+	m.SetLifecycleHandler(func(protocolv1.LifecycleEventPayload) { t.Error("unexpected terminal event") })
+	t.Cleanup(m.Close)
+	client, err := m.EnsureSessionContext(t.Context())
+	require.NoError(t, err)
+	group, ok := client.(*parallelSession)
+	require.True(t, ok)
+	first := server.peer(t)
+	for step := range 3 {
+		offer := handoffOffer{Event: moveFeature, ID: "original", Grant: server.grant, Source: int64(step + 1)}
+		require.NoError(t, json.NewEncoder(first.control).Encode(offer))
+		select {
+		case commit := <-server.move:
+			if step == 0 {
+				commit <- false
+			} else {
+				if closeErr := first.session.Close(); closeErr != nil {
+					require.ErrorIs(t, closeErr, net.ErrClosed)
+				}
+				require.Eventually(t, func() bool { group.mu.Lock(); defer group.mu.Unlock(); return group.ended }, time.Second, time.Millisecond)
+				require.False(t, client.IsClosed())
+				commit <- true
+				first = server.peer(t)
+			}
+		case <-time.After(4 * time.Second):
+			t.Fatal("no prepared client")
+		}
+		require.Eventually(t, func() bool { group.mu.Lock(); defer group.mu.Unlock(); return !group.connecting }, time.Second, time.Millisecond)
+		current, err := m.EnsureSessionContext(t.Context())
+		require.NoError(t, err)
+		require.Same(t, client, current)
+		out, in := handoffStream(t, first, client)
+		verifyHandoffStream(t, out, in, "same logical session")
+		require.NoError(t, out.Close())
+		require.NoError(t, in.Close())
+		require.Eventually(t, func() bool { return first.session.NumStreams() == 1 }, time.Second, time.Millisecond)
+	}
 }
