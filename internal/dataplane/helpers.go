@@ -107,11 +107,6 @@ type streamPreface struct {
 	psk, pskSalt     string
 }
 
-func readStreamDestination(rd *bufio.Reader) (string, error) {
-	pre, err := readStreamPreface(rd)
-	return pre.dst, err
-}
-
 func readStreamPreface(rd *bufio.Reader) (streamPreface, error) {
 	for {
 		line, readErr := readBoundedLine(rd)

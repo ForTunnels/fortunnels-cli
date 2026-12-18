@@ -27,7 +27,12 @@ func TestDataPlaneRefusalStopsBothDialPaths(t *testing.T) {
 	}))
 	defer server.Close()
 	settings := config.RuntimeSettings{}
-	_, _, err := CreateDataPlaneSession(server.URL, "test", settings, "credential")
+	sess, _, cleanup, err := createDataPlaneSessionWithFeatures(
+		dataPlaneEndpoint{serverURL: server.URL, tunnelID: "test", authToken: "credential"},
+		settings,
+	)
+	require.Nil(t, sess)
+	require.Nil(t, cleanup)
 	require.True(t, protocolv1.IsClientRefusal(err))
 	var permanent permanentError
 	require.ErrorAs(t, err, &permanent)

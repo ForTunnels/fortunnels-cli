@@ -175,21 +175,6 @@ func ParsePort(s string) string {
 	return s
 }
 
-// looksLikeHostPort checks if string looks like host:port
-func LooksLikeHostPort(s string) bool {
-	// require non-empty host and numeric port
-	i := strings.LastIndex(s, ":")
-	if i <= 0 {
-		return false
-	}
-	host := s[:i]
-	port := s[i+1:]
-	if host == "" || port == "" {
-		return false
-	}
-	return ParsePort(port) != ""
-}
-
 // toUint32Size converts int to uint32 with size validation
 func ToUint32Size(n int) (uint32, error) {
 	return toUintSize[uint32](n, int64(math.MaxUint32), "uint32")

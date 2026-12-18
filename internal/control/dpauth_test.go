@@ -32,7 +32,9 @@ func TestCreateTunnelReturnsIssuedDPAuth(t *testing.T) {
 	}))
 	defer server.Close()
 
-	created, err := CreateTunnelWithClient(server.URL, "localhost:3000", "http", "", nil, "", "")
+	created, err := createTunnelRequest(t.Context(), &CreateRequest{
+		ServerURL: server.URL, LocalAddr: "localhost:3000", Protocol: "http",
+	})
 
 	require.NoError(t, err)
 	assert.Equal(t, "t-9", created.ID)

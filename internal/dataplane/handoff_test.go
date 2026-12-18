@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,6 +36,7 @@ type handoffServer struct {
 	connected chan handoffPeer
 	reject    atomic.Bool
 	move      chan chan bool
+	busy      bool
 }
 
 func (s *handoffServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -49,6 +51,10 @@ func (s *handoffServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	response := http.Header{}
 	if s.move != nil {
 		response.Set(moveHeader, moveFeature)
+		if s.busy {
+			assert.Equal(t, drainFeature, r.Header.Get(drainHeader))
+			response.Set(drainHeader, drainFeature)
+		}
 	} else if r.URL.Query().Get("mode") == "handoff" {
 		assert.Equal(t, s.grant, r.Header.Get(handoffGrant))
 		assert.Equal(t, "2", r.Header.Get(handoffGeneration))
@@ -192,7 +198,11 @@ func (s *handoffServer) stageMove(ws *websocket.Conn, ticket string) bool {
 	}
 	select {
 	case commit := <-decision:
-		return commit && ws.WriteMessage(websocket.TextMessage, []byte(moveFeature)) == nil
+		feature := moveFeature
+		if s.busy {
+			feature = drainFeature
+		}
+		return commit && ws.WriteMessage(websocket.TextMessage, []byte(feature)) == nil
 	case <-time.After(5 * time.Second):
 		return false
 	}
@@ -239,4 +249,41 @@ func TestGatewayMoveRetryAndRepeat(t *testing.T) {
 		require.NoError(t, in.Close())
 		require.Eventually(t, func() bool { return first.session.NumStreams() == 1 }, time.Second, time.Millisecond)
 	}
+}
+
+func TestGatewayBusyMovePreservesEachPhysicalStream(t *testing.T) {
+	server := &handoffServer{t: t, grant: base64.RawURLEncoding.EncodeToString(make([]byte, 32)), connected: make(chan handoffPeer, 2), move: make(chan chan bool), busy: true}
+	ws := httptest.NewServer(server)
+	t.Cleanup(ws.Close)
+	m := NewManager(ws.URL, "original", "dp-secret", time.Millisecond, time.Second, managerTestSettings())
+	m.SetLifecycleHandler(func(protocolv1.LifecycleEventPayload) { t.Error("unexpected terminal event") })
+	t.Cleanup(m.Close)
+	client, err := m.EnsureSessionContext(t.Context())
+	require.NoError(t, err)
+	previous := server.peer(t)
+	first, oldStream := handoffStream(t, previous, client)
+	for _, activate := range []bool{false, true} {
+		offer := handoffOffer{Event: drainFeature, ID: "original", Grant: server.grant, Source: 7}
+		require.NoError(t, json.NewEncoder(previous.control).Encode(offer))
+		select {
+		case commit := <-server.move:
+			verifyHandoffStream(t, first, oldStream, "during preparation")
+			commit <- activate
+		case <-time.After(4 * time.Second):
+			t.Fatal("busy session was not prepared")
+		}
+		group, ok := client.(*parallelSession)
+		require.True(t, ok)
+		require.Eventually(t, func() bool { group.mu.Lock(); defer group.mu.Unlock(); return !group.connecting }, time.Second, time.Millisecond)
+		verifyHandoffStream(t, first, oldStream, "original still serving")
+	}
+	current := server.peer(t)
+	second, newStream := handoffStream(t, current, client)
+	verifyHandoffStream(t, second, newStream, "new work")
+	verifyHandoffStream(t, first, oldStream, "old work")
+	_ = previous.session.Close()
+	_, err = oldStream.Read(make([]byte, 1))
+	require.Error(t, err)
+	require.NotErrorIs(t, err, os.ErrDeadlineExceeded)
+	verifyHandoffStream(t, second, newStream, "after retirement")
 }

@@ -23,7 +23,7 @@ func (o *capturedOutput) Printf(format string, args ...any) {
 func (o *capturedOutput) Println(args ...any) { o.lines = append(o.lines, fmt.Sprintln(args...)) }
 func (o *capturedOutput) text() string        { return strings.Join(o.lines, "") }
 
-func TestPrintTunnelInfo_GuestBannerUsesServerTrafficLimit(t *testing.T) {
+func TestPrintCreatedTunnel_GuestBannerUsesServerTrafficLimit(t *testing.T) {
 	expires := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name  string
@@ -39,9 +39,9 @@ func TestPrintTunnelInfo_GuestBannerUsesServerTrafficLimit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			out := &capturedOutput{}
-			PrintTunnelInfoWithOutput(out, "https://server.test", &TunnelResponse{
+			PrintCreatedTunnel(out, "https://server.test", &CreatedTunnel{TunnelResponse: TunnelResponse{
 				ID: "t1", IsGuest: true, ExpiresAt: expires, TrafficLimitBytes: tt.limit,
-			})
+			}})
 
 			text := out.text()
 			assert.Contains(t, text, "Гостевой туннель")
@@ -69,7 +69,9 @@ func TestCreateTunnel_LocalHTTPSTargetsSkipVerification(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":"t1"}`))
 		}))
 
-		_, err := CreateTunnelWithClient(server.URL, target, "https", "", nil, "", "")
+		_, err := createTunnelRequest(t.Context(), &CreateRequest{
+			ServerURL: server.URL, LocalAddr: target, Protocol: "https",
+		})
 		server.Close()
 
 		require.NoError(t, err)
@@ -78,9 +80,9 @@ func TestCreateTunnel_LocalHTTPSTargetsSkipVerification(t *testing.T) {
 	}
 }
 
-func TestPrintTunnelInfo_GuestShowsSignupHint(t *testing.T) {
+func TestPrintCreatedTunnel_GuestShowsSignupHint(t *testing.T) {
 	out := &capturedOutput{}
-	PrintTunnelInfoWithOutput(out, "https://fortunnels.ru", &TunnelResponse{ID: "t1", IsGuest: true})
+	PrintCreatedTunnel(out, "https://fortunnels.ru", &CreatedTunnel{TunnelResponse: TunnelResponse{ID: "t1", IsGuest: true}})
 
 	text := out.text()
 	assert.Contains(t, text,
@@ -90,16 +92,16 @@ func TestPrintTunnelInfo_GuestShowsSignupHint(t *testing.T) {
 	}
 }
 
-func TestPrintTunnelInfo_NonGuestHasNoSignupHint(t *testing.T) {
+func TestPrintCreatedTunnel_NonGuestHasNoSignupHint(t *testing.T) {
 	out := &capturedOutput{}
-	PrintTunnelInfoWithOutput(out, "https://fortunnels.ru", &TunnelResponse{ID: "t1"})
+	PrintCreatedTunnel(out, "https://fortunnels.ru", &CreatedTunnel{TunnelResponse: TunnelResponse{ID: "t1"}})
 
 	assert.NotContains(t, out.text(), "register=1")
 }
 
-func TestPrintTunnelInfo_GuestHintSkippedForUnparsableServerURL(t *testing.T) {
+func TestPrintCreatedTunnel_GuestHintSkippedForUnparsableServerURL(t *testing.T) {
 	out := &capturedOutput{}
-	PrintTunnelInfoWithOutput(out, "://bad", &TunnelResponse{ID: "t1", IsGuest: true})
+	PrintCreatedTunnel(out, "://bad", &CreatedTunnel{TunnelResponse: TunnelResponse{ID: "t1", IsGuest: true}})
 
 	assert.Contains(t, out.text(), "Гостевой туннель")
 	assert.NotContains(t, out.text(), "register=1")
@@ -120,7 +122,9 @@ func TestCreateGuestGuidance(t *testing.T) {
 			_, _ = fmt.Fprintf(w, `{"id":"t","is_guest":true,"dp_auth":"issued","guidance":%s}`, tc.field)
 		}))
 		t.Cleanup(server.Close)
-		created, err := CreateTunnelWithClient(server.URL, "localhost:3000", "http", "", server.Client(), "", "")
+		created, err := createTunnelRequest(t.Context(), &CreateRequest{
+			ServerURL: server.URL, LocalAddr: "localhost:3000", Protocol: "http", Client: server.Client(),
+		})
 		require.NoError(t, err)
 		require.Equal(t, "issued", created.DPAuth)
 		out := &capturedOutput{}

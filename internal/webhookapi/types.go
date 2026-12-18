@@ -5,31 +5,6 @@
 // fortunnels webhook CLI. Tokens are supplied out-of-band and never persisted.
 package webhookapi
 
-// TokenCreateRequest is the dashboard token creation payload.
-type TokenCreateRequest struct {
-	Name         string   `json:"name"`
-	EndpointIDs  []string `json:"endpoint_ids"`
-	ActionScopes []string `json:"action_scopes"`
-	ExpiresDays  int      `json:"expires_days"`
-}
-
-// TokenView is the dashboard-safe token projection.
-type TokenView struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Prefix       string   `json:"prefix"`
-	EndpointIDs  []string `json:"endpoint_ids"`
-	ActionScopes []string `json:"action_scopes"`
-	ExpiresAt    string   `json:"expires_at"`
-	CreatedAt    string   `json:"created_at"`
-}
-
-// TokenCreateResponse returns the one-time plaintext value.
-type TokenCreateResponse struct {
-	Token TokenView `json:"token"`
-	Value string    `json:"value"`
-}
-
 // SendRequest is the token-authenticated send payload.
 type SendRequest struct {
 	EndpointID string         `json:"endpoint_id"`

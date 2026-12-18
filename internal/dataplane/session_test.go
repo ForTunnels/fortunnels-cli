@@ -71,7 +71,10 @@ func TestCreateDataPlaneSession_AuthHeader(t *testing.T) {
 	}))
 	defer server.Close()
 	defer close(release)
-	sess, cleanup, err := CreateDataPlaneSession(server.URL+"?auth=stale", "t1", managerTestSettings(), " fresh-header-token ")
+	sess, _, cleanup, err := createDataPlaneSessionWithFeatures(
+		dataPlaneEndpoint{serverURL: server.URL + "?auth=stale", tunnelID: "t1", authToken: " fresh-header-token "},
+		managerTestSettings(),
+	)
 	require.NoError(t, err)
 	defer cleanup()
 	require.NotNil(t, sess)

@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestReadStreamDestination(t *testing.T) {
+func TestReadStreamPrefaceDestination(t *testing.T) {
 	for _, tt := range []struct {
 		name, preface, want string
 		wantErr             bool
@@ -34,13 +34,13 @@ func TestReadStreamDestination(t *testing.T) {
 		{"EOF", "", "", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := readStreamDestination(bufio.NewReader(strings.NewReader(tt.preface)))
+			pre, err := readStreamPreface(bufio.NewReader(strings.NewReader(tt.preface)))
 			if tt.wantErr {
 				require.Error(t, err)
 			} else {
 				require.NoError(t, err)
 			}
-			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.want, pre.dst)
 		})
 	}
 }

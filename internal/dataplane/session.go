@@ -27,16 +27,9 @@ type stoppableTicker interface {
 	Stop()
 }
 
-// createDataPlaneSession creates a WebSocket connection and smux session for data plane operations.
-// Returns the session and a cleanup function that should be called when done.
-func CreateDataPlaneSession(serverURL, tunnelID string, settings config.RuntimeSettings, dpAuthToken string) (*smux.Session, func(), error) {
-	endpoint := dataPlaneEndpoint{serverURL: serverURL, tunnelID: tunnelID, authToken: dpAuthToken}
-	sess, _, cleanup, err := createDataPlaneSessionWithFeatures(endpoint, settings)
-	return sess, cleanup, err
-}
-
-// createDataPlaneSessionWithFeatures is CreateDataPlaneSession that also
-// returns the optional features the server advertised on the upgrade response.
+// createDataPlaneSessionWithFeatures creates a WebSocket connection and smux
+// session, and returns the optional features the server advertised on the
+// upgrade response.
 func createDataPlaneSessionWithFeatures(
 	endpoint dataPlaneEndpoint, settings config.RuntimeSettings,
 ) (*smux.Session, dataPlaneFeatures, func(), error) {

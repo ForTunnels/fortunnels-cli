@@ -188,26 +188,6 @@ func TestParsePort(t *testing.T) {
 	}
 }
 
-func TestLooksLikeHostPort(t *testing.T) {
-	for _, tt := range []struct {
-		input string
-		want  bool
-	}{
-		{"127.0.0.1:8080", true},
-		{"localhost:3000", true},
-		{"8080", false},
-		{":8080", false},
-		{"localhost", false},
-		{"localhost:", false},
-		{"", false},
-		{"bad:value", false},
-	} {
-		if got := LooksLikeHostPort(tt.input); got != tt.want {
-			t.Errorf("LooksLikeHostPort(%q) = %v, want %v", tt.input, got, tt.want)
-		}
-	}
-}
-
 func TestReadSecretFile(t *testing.T) {
 	path := t.TempDir() + "/secret"
 	if err := os.WriteFile(path, []byte("  sekret \n"), 0o600); err != nil {

@@ -147,9 +147,12 @@ func TestTrafficQuota_AuthenticatedPollFallback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	terminal := make(chan error, 1)
-	go RunFallbackLifecyclePollerWithReasonContext(ctx, client, "https://server.test", "tunnel-1", "signed-token", func(err error) {
-		terminal <- err
-	}, time.Millisecond)
+	go func() {
+		poll := LifecyclePoll{Client: client, ServerURL: "https://server.test", ID: "tunnel-1", Bearer: "signed-token"}
+		poll.Run(ctx, func(err error) {
+			terminal <- err
+		}, time.Millisecond)
+	}()
 
 	select {
 	case err := <-terminal:

@@ -46,9 +46,6 @@ func NewWSConn(c Transport) *WSConn {
 	return &WSConn{conn: c}
 }
 
-// NewClientWSConn mirrors NewWSConn but keeps backwards compatibility.
-func NewClientWSConn(c Transport) *WSConn { return NewWSConn(c) }
-
 // Read returns data from the current binary message reader, advancing to the
 // next binary frame as needed. It skips non-binary frames transparently.
 // SECURITY: Validates message size to prevent memory exhaustion.

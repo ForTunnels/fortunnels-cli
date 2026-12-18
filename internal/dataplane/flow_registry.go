@@ -53,17 +53,6 @@ func newBoundedFlowRegistry(ttl time.Duration, limit int, now func() time.Time) 
 	return &flowRegistry{flows: make(map[string]*flowEntry), ttl: ttl, limit: max(limit, 1), now: now}
 }
 
-// set records addr for flowID and marks the flow active.
-func (r *flowRegistry) set(flowID string, addr *net.UDPAddr) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if entry, ok := r.activeLocked(flowID); ok {
-		entry.addr = addr
-		return
-	}
-	r.insertLocked(flowID, addr)
-}
-
 // get returns the peer of a live flow; a reply counts as flow activity.
 func (r *flowRegistry) get(flowID string) (*net.UDPAddr, bool) {
 	r.mu.Lock()

@@ -17,30 +17,26 @@ import (
 	"github.com/fortunnels/client/internal/support"
 )
 
-func TestParsePortAndLooksLikeHostPort(t *testing.T) {
+func TestParsePort(t *testing.T) {
 	cases := []struct {
-		in       string
-		port     string
-		hostPort string
+		in   string
+		port string
 	}{
-		{"8000", "8000", ""},
-		{":9000", "9000", ""},
-		{"127.0.0.1:8080", "", "127.0.0.1:8080"},
-		{"localhost:3000", "", "localhost:3000"},
-		{"bad:value", "", ""},
-		{"abc", "", ""},
+		{"8000", "8000"},
+		{":9000", "9000"},
+		{"127.0.0.1:8080", ""},
+		{"localhost:3000", ""},
+		{"bad:value", ""},
+		{"abc", ""},
 	}
 	for _, c := range cases {
 		if p := support.ParsePort(c.in); p != c.port {
 			t.Fatalf("parsePort(%q)=%q want %q", c.in, p, c.port)
 		}
-		if got := support.LooksLikeHostPort(c.in); (got && c.hostPort == "") || (!got && c.hostPort != "") {
-			t.Fatalf("looksLikeHostPort(%q) unexpected result", c.in)
-		}
 	}
 }
 
-func TestPrintTunnelInfo(t *testing.T) {
+func TestPrintCreatedTunnel(t *testing.T) {
 	old := os.Stdout
 	r, w, _ := os.Pipe()
 	os.Stdout = w
@@ -52,7 +48,7 @@ func TestPrintTunnelInfo(t *testing.T) {
 		PublicURL:  "http://pub",
 		Status:     "active",
 	}
-	ctrlTunnel.PrintTunnelInfo("http://localhost:8080", tun)
+	ctrlTunnel.PrintCreatedTunnel(nil, "http://localhost:8080", &ctrlTunnel.CreatedTunnel{TunnelResponse: *tun})
 
 	_ = w.Close()
 	os.Stdout = old

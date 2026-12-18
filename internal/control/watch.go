@@ -68,20 +68,6 @@ type LifecyclePoll struct {
 	Notices     *ClientNotices
 }
 
-// RunLifecycleWatch feeds terminal control-plane events to the shared CLI
-// coordinator. It owns the WebSocket until the command is canceled or the
-// server sends a terminal event.
-func RunLifecycleWatch(
-	ctx context.Context,
-	httpClient *http.Client,
-	serverURL, tunnelID, bearer string,
-	runtime config.RuntimeSettings,
-	onTerminal func(error),
-) {
-	poll := LifecyclePoll{Client: httpClient, ServerURL: serverURL, ID: tunnelID, Bearer: bearer}
-	poll.Watch(ctx, runtime, onTerminal)
-}
-
 // Watch consumes advice on normal subscription acknowledgements, using the
 // same service, audience and startup latch as the fallback status poll.
 func (p *LifecyclePoll) Watch(ctx context.Context, runtime config.RuntimeSettings, onTerminal func(error)) {
@@ -261,24 +247,6 @@ func ensurePollClient(httpClient *http.Client) *http.Client {
 		return &c
 	}
 	return httpClient
-}
-
-// RunFallbackLifecyclePollerWithReasonContext polls the server and calls onTerminal
-// when the tunnel is deleted or expired, or an HTTP redirect is refused.
-// Use it for HTTP/TCP/UDP modes that lack in-band lifecycle. Polling stops when
-// ctx is canceled, e.g. when another signal wins.
-// httpClient may be nil; when provided with a cookie jar (session auth), it is used
-// for authenticated requests. bearer is used when non-empty. The callback receives
-// a TrafficQuotaError for combined monthly traffic exhaustion or a redirect policy error.
-func RunFallbackLifecyclePollerWithReasonContext(
-	ctx context.Context,
-	httpClient *http.Client,
-	serverURL, tunnelID, bearer string,
-	onTerminal func(error),
-	interval time.Duration,
-) {
-	poll := LifecyclePoll{Client: httpClient, ServerURL: serverURL, ID: tunnelID, Bearer: bearer}
-	poll.Run(ctx, onTerminal, interval)
 }
 
 // Run reports the first terminal outcome and stops when the serving context ends.

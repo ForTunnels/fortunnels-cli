@@ -263,7 +263,8 @@ func testTunnelOriginSession(t *testing.T) {
 		ctrl.DeleteTunnelWithClient(t.Context(), cfg.ServerURL, "test-tunnel", client, bearer, csrf)
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		var terminal bool
-		ctrl.RunFallbackLifecyclePollerWithReasonContext(ctx, client, cfg.ServerURL, "test-tunnel", bearer, func(err error) {
+		poll := ctrl.LifecyclePoll{Client: client, ServerURL: cfg.ServerURL, ID: "test-tunnel", Bearer: bearer}
+		poll.Run(ctx, func(err error) {
 			require.NoError(t, err)
 			terminal = true
 		}, time.Millisecond)

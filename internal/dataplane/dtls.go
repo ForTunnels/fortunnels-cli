@@ -148,14 +148,6 @@ func writeUDPDatagramRecord(w io.Writer, payload []byte) error {
 	return nil
 }
 
-func readUDPDatagramRecord(r io.Reader, buf []byte) ([]byte, error) {
-	n, err := r.Read(buf)
-	if err != nil {
-		return nil, err
-	}
-	return parseUDPDatagramRecord(buf[:n])
-}
-
 // parseUDPDatagramRecord decodes one legacy record [u16 len][payload]. On error
 // it returns the bytes it rejected, for drop logging.
 func parseUDPDatagramRecord(record []byte) ([]byte, error) {

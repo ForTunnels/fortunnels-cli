@@ -11,12 +11,12 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestPrintTunnelInfo_StripsControlCharactersFromServerFields(t *testing.T) {
+func TestPrintCreatedTunnel_StripsControlCharactersFromServerFields(t *testing.T) {
 	out := &capturedOutput{}
 
-	PrintTunnelInfoWithOutput(out, "https://server.test", &TunnelResponse{
+	PrintCreatedTunnel(out, "https://server.test", &CreatedTunnel{TunnelResponse: TunnelResponse{
 		ID: "t1\n✅ FORGED LINE", PublicURL: "https://x.test/\x1b[2J", Status: "active\r\nFORGED",
-	})
+	}})
 
 	text := out.text()
 	assert.NotContains(t, text, "\x1b")

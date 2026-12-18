@@ -73,51 +73,31 @@ func testClientNegotiation(transcript []byte) *ClientStreamNegotiation {
 
 func wrapLegacyForTest(t *testing.T, psk *ClientPSK, conn io.ReadWriteCloser) io.ReadWriteCloser {
 	t.Helper()
-	w, err := psk.Wrap(conn, "tunnel-123")
+	w, err := psk.WrapStream(conn, "tunnel-123", nil)
 	require.NoError(t, err)
 	return w
 }
 
-func TestClientPSK_Wrap_EqualsNilNegotiationLegacy(t *testing.T) {
-	psk := NewClientPSK([]byte("key"))
-	psk.randRead = func(p []byte) (int, error) {
-		for i := range p {
-			p[i] = byte(i)
-		}
-		return len(p), nil
-	}
-	first, second := &mockReadWriteCloser{}, &mockReadWriteCloser{}
-	a, err := psk.Wrap(first, "t")
-	require.NoError(t, err)
-	b, err := psk.WrapStream(second, "t", nil)
-	require.NoError(t, err)
-	_, err = a.Write([]byte("legacy"))
-	require.NoError(t, err)
-	_, err = b.Write([]byte("legacy"))
-	require.NoError(t, err)
-	require.Equal(t, first.writeData, second.writeData)
-}
-
-func TestClientPSK_Wrap(t *testing.T) {
+func TestClientPSK_WrapStream_NilReturnsLegacyAEAD(t *testing.T) {
 	psk := NewClientPSK([]byte("test-secret"))
 	base := &mockReadWriteCloser{}
 
-	wrapped, err := psk.Wrap(base, "tunnel-123")
+	wrapped, err := psk.WrapStream(base, "tunnel-123", nil)
 
 	require.NoError(t, err)
 	aead, ok := wrapped.(*ClientAEAD)
-	require.True(t, ok, "ClientPSK.Wrap() should return *ClientAEAD")
+	require.True(t, ok, "ClientPSK.WrapStream() should return *ClientAEAD")
 	assert.Same(t, base, aead.base)
 	assert.NotNil(t, aead.seal)
 	assert.NotNil(t, aead.open)
 	assert.Equal(t, streamLegacy, aead.mode)
 }
 
-func TestClientPSK_Wrap_ReturnsErrorWhenRandomFails(t *testing.T) {
+func TestClientPSK_WrapStream_NilReturnsErrorWhenRandomFails(t *testing.T) {
 	psk := NewClientPSK([]byte("test-secret"))
 	psk.randRead = func([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
-	wrapped, err := psk.Wrap(&mockReadWriteCloser{}, "tunnel-123")
+	wrapped, err := psk.WrapStream(&mockReadWriteCloser{}, "tunnel-123", nil)
 	require.ErrorIs(t, err, io.ErrClosedPipe)
 	require.Nil(t, wrapped)
 }
@@ -226,7 +206,7 @@ func TestClientAEAD_Read_ShortBuffer(t *testing.T) {
 	assert.Equal(t, string(testData), string(smallBuf[:n])+string(rest))
 }
 
-func TestClientPSK_Wrap_UsesRandomNoncePrefix(t *testing.T) {
+func TestClientPSK_WrapStream_LegacyUsesRandomNoncePrefix(t *testing.T) {
 	psk := NewClientPSK([]byte("test-secret"))
 	first, second := &mockReadWriteCloser{}, &mockReadWriteCloser{}
 	_, err := wrapLegacyForTest(t, psk, first).Write([]byte("same payload"))

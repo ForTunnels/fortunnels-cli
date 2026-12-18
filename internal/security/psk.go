@@ -78,12 +78,6 @@ func NewClientPSK(secret []byte) *ClientPSK {
 	return &ClientPSK{secret: secret, randRead: rand.Read}
 }
 
-// Wrap applies published legacy framing to conn using the tunnel's PSK key.
-// Negotiated streams use WrapStream to select v2 or guarded legacy instead.
-func (c *ClientPSK) Wrap(conn io.ReadWriteCloser, tunnelID string) (io.ReadWriteCloser, error) {
-	return c.WrapStream(conn, tunnelID, nil)
-}
-
 // Read returns decrypted plaintext; a frame larger than p is delivered across
 // several calls.
 func (c *ClientAEAD) Read(p []byte) (int, error) {

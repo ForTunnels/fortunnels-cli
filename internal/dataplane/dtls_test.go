@@ -55,23 +55,23 @@ func TestWriteUDPDatagramRecord_PayloadLimit(t *testing.T) {
 	require.Empty(t, w.packets, "oversize must never reach Write")
 }
 
-func TestReadUDPDatagramRecord_RejectsLengthMismatch(t *testing.T) {
+func TestParseUDPDatagramRecord_RejectsLengthMismatch(t *testing.T) {
 	for _, frame := range [][]byte{{0}, {0, 5, 'x'}} {
-		_, err := readUDPDatagramRecord(bytes.NewReader(frame), make([]byte, udpMaxPacketSize))
+		_, err := parseUDPDatagramRecord(frame)
 		require.ErrorIs(t, err, errInvalidDTLSRecord)
 	}
 }
 
-func TestReadUDPDatagramRecord_RoundTrip(t *testing.T) {
+func TestParseUDPDatagramRecord_RoundTrip(t *testing.T) {
 	for _, size := range []int{4, 8137} {
-		packet, err := readUDPDatagramRecord(bytes.NewReader(dtlsTestRecord(size)), make([]byte, udpMaxPacketSize))
+		packet, err := parseUDPDatagramRecord(dtlsTestRecord(size))
 		require.NoError(t, err)
 		require.Equal(t, bytes.Repeat([]byte{'x'}, size), packet)
 	}
 }
 
-func TestReadUDPDatagramRecord_RejectsOversizedPayload(t *testing.T) {
-	_, err := readUDPDatagramRecord(bytes.NewReader(dtlsTestRecord(8138)), make([]byte, udpMaxPacketSize))
+func TestParseUDPDatagramRecord_RejectsOversizedPayload(t *testing.T) {
+	_, err := parseUDPDatagramRecord(dtlsTestRecord(8138))
 	require.ErrorIs(t, err, errDTLSRecordPayloadTooLarge)
 }
 
@@ -156,7 +156,13 @@ func TestStartDTLSDataPlaneUDP_DropsOversizedReceivedRecordAndContinues(t *testi
 	require.True(t, peer.admit(receiver.LocalAddr().(*net.UDPAddr)))
 	errCh := make(chan error, 2)
 	buf := make([]byte, udpMaxPacketSize)
-	startPacketsToUDPLocal(func() ([]byte, error) { return readUDPDatagramRecord(reader, buf) }, local, errCh, peer)
+	startPacketsToUDPLocal(func() ([]byte, error) {
+		n, readErr := reader.Read(buf)
+		if readErr != nil {
+			return nil, readErr
+		}
+		return parseUDPDatagramRecord(buf[:n])
+	}, local, errCh, peer)
 	require.NoError(t, receiver.SetReadDeadline(time.Now().Add(time.Second)))
 	out := make([]byte, udpMaxPacketSize)
 	n, _, err := receiver.ReadFromUDP(out)

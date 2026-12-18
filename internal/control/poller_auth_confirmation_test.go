@@ -40,8 +40,10 @@ func runPoller(t *testing.T, client *http.Client, wait time.Duration) (terminal 
 	ctx, cancel := context.WithTimeout(t.Context(), wait)
 	t.Cleanup(cancel)
 	out := make(chan error, 1)
-	go RunFallbackLifecyclePollerWithReasonContext(ctx, client, "https://server.test", "tunnel-1", "token",
-		func(err error) { out <- err }, time.Millisecond)
+	go func() {
+		poll := LifecyclePoll{Client: client, ServerURL: "https://server.test", ID: "tunnel-1", Bearer: "token"}
+		poll.Run(ctx, func(err error) { out <- err }, time.Millisecond)
+	}()
 	return out
 }
 

@@ -70,18 +70,6 @@ func (e *TunnelCreateError) ServerGuidance() string { return e.Guidance }
 func (e *TunnelCreateError) ErrorCode() string { return e.Code }
 func (e *TunnelCreateError) HTTPStatus() int   { return e.Status }
 
-// createTunnelWithClient allows passing http.Client (with cookiejar), bearer token, and optional CSRF header for session auth.
-func CreateTunnelWithClient(
-	serverURL, localAddr, protocol, userID string,
-	client *http.Client,
-	bearer, csrf string,
-) (*CreatedTunnel, error) {
-	return createTunnelRequest(context.Background(), &CreateRequest{
-		ServerURL: serverURL, LocalAddr: localAddr, Protocol: protocol, UserID: userID,
-		Client: client, Bearer: bearer, CSRF: csrf,
-	})
-}
-
 func tunnelCreationBody(localAddr, protocol, userID string) *protocolv1.TunnelCreateRequest {
 	requestBody := protocolv1.TunnelCreateRequest{
 		TargetAddr: localAddr,
@@ -271,17 +259,10 @@ func (a requestAuth) deleteTunnel(ctx context.Context, serverURL, tunnelID strin
 	}
 }
 
-// printTunnelInfo displays comprehensive information about the created tunnel.
-// serverURL is the API base URL (e.g. https://fortunnels.ru); used to fix tcp/udp loopback public URLs in the CLI.
-func PrintTunnelInfo(serverURL string, tunnel *TunnelResponse) {
-	PrintTunnelInfoWithOutput(StdOutput{}, serverURL, tunnel)
-}
-
-func PrintTunnelInfoWithOutput(out Output, serverURL string, tunnel *TunnelResponse) {
-	PrintCreatedTunnel(out, serverURL, &CreatedTunnel{TunnelResponse: *tunnel})
-}
-
-// PrintCreatedTunnel prefers a server guest notice to locally composed advice.
+// PrintCreatedTunnel displays comprehensive information about the created
+// tunnel. serverURL is the API base URL (e.g. https://fortunnels.ru); used to
+// fix tcp/udp loopback public URLs in the CLI. It prefers a server guest notice
+// to locally composed advice.
 func PrintCreatedTunnel(out Output, serverURL string, created *CreatedTunnel) {
 	tunnel := &created.TunnelResponse
 	if out == nil {

@@ -279,7 +279,7 @@ func TestFlowRegistry_ConcurrentAccess(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			flowID := fmt.Sprintf("flow-%d", id)
-			reg.set(flowID, addr)
+			reg.registerQUICFlow(flowID, addr)
 			_, _ = reg.get(flowID)
 		}(i)
 	}

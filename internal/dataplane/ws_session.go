@@ -41,6 +41,7 @@ func (m *Manager) dialSession(ctx context.Context, settings config.RuntimeSettin
 	if handler != nil && handoffAllowed(wsURL, headers) {
 		headers.Set(handoffHeader, handoffFeature)
 		headers.Set(moveHeader, moveFeature)
+		headers.Set(drainHeader, drainFeature)
 	}
 	return dialSessionWithHeaders(ctx, wsURL, settings, &websocketSessionSetup{headers: headers, lifecycle: setup, source: m})
 }
@@ -162,6 +163,7 @@ func dialSessionWithHeaders(ctx context.Context, wsURL string, settings config.R
 	if setup.source != nil && resp != nil && parallelNegotiated(setup.headers, resp.Header) {
 		group = newParallelSession(setup.source, setup.lifecycle.handler)
 		group.moveEnabled = setup.headers.Get(moveHeader) == moveFeature && resp.Header.Get(moveHeader) == moveFeature
+		group.drainEnabled = setup.headers.Get(drainHeader) == drainFeature && resp.Header.Get(drainHeader) == drainFeature
 		setup.lifecycle.offer = group.offer
 	}
 	resources, err := initializeSession(conn, settings, setup.lifecycle)
@@ -284,9 +286,11 @@ func sleepReconnectBackoffContext(ctx context.Context, stopped func() bool, d ti
 }
 
 const (
-	moveFeature = "gateway-move-v1"
-	moveHeader  = "X-Fortunnels-Gateway-Move"
-	moveTicket  = "X-Fortunnels-Gateway-Ticket"
+	drainFeature = "gateway-move-v2"
+	drainHeader  = "X-Fortunnels-Gateway-Drain"
+	moveFeature  = "gateway-move-v1"
+	moveHeader   = "X-Fortunnels-Gateway-Move"
+	moveTicket   = "X-Fortunnels-Gateway-Ticket"
 )
 
 func parallelNegotiated(req, resp http.Header) bool {
@@ -295,7 +299,7 @@ func parallelNegotiated(req, resp http.Header) bool {
 }
 
 // offerMove reserves a second transport while the existing session continues
-// to accept streams. Only the lifecycle stream may be open at the cutover.
+// to accept streams. Only a negotiated v2 peer can drain busy streams.
 func offerMove(h *parallelSession, o handoffOffer) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -303,10 +307,12 @@ func offerMove(h *parallelSession, o handoffOffer) {
 		return
 	}
 	counter, ok := h.source.sess.(interface{ NumStreams() int })
-	if !ok || counter.NumStreams() != 1 {
+	busy := o.Event == drainFeature
+	if !ok || (busy && !h.drainEnabled) || (!busy && counter.NumStreams() != 1) {
 		return
 	}
 	h.connecting = true
+	h.staging = busy
 	h.moving = make(chan struct{})
 	go h.rotate(o)
 }
@@ -319,6 +325,7 @@ func (h *parallelSession) rotate(o handoffOffer) {
 	h.connecting = false
 	close(h.moving)
 	h.moving = nil
+	h.staging = false
 	if err != nil || h.ctx.Err() != nil {
 		if h.ended {
 			h.cancel()
@@ -334,6 +341,19 @@ func (h *parallelSession) rotate(o handoffOffer) {
 	h.ended = false
 	h.mu.Unlock()
 	go h.accept(next)
+	if o.Event == drainFeature {
+		// The original gateway alone knows when the last bridge and its
+		// accounting have completed. Keep accepting already-dispatched work
+		// until it closes this transport, even if the new one is busy.
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for !old.sess.IsClosed() && h.ctx.Err() == nil {
+			select {
+			case <-h.ctx.Done():
+			case <-ticker.C:
+			}
+		}
+	}
 	old.close()
 }
 
@@ -346,7 +366,10 @@ func dialMove(h *parallelSession, o handoffOffer) (*sessionResources, error) {
 	}
 	d.headers.Set(moveHeader, moveFeature)
 	d.headers.Set(moveTicket, o.Grant)
-	ctx, cancel := context.WithTimeout(h.ctx, time.Minute)
+	if o.Event == drainFeature {
+		d.headers.Set(drainHeader, drainFeature)
+	}
+	ctx, cancel := context.WithCancel(h.ctx)
 	defer cancel()
 	ws, resp, stop, err := dialWebSocketContext(ctx, d.wsURL, d.headers)
 	defer stop()
@@ -356,11 +379,11 @@ func dialMove(h *parallelSession, o handoffOffer) (*sessionResources, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = ws.WriteMessage(websocket.TextMessage, []byte(o.Grant)); err != nil {
+	if ws.SetWriteDeadline(time.Now().Add(10*time.Second)) != nil || ws.WriteMessage(websocket.TextMessage, []byte(o.Grant)) != nil {
 		_ = ws.Close()
-		return nil, err
+		return nil, errHandoffRejected
 	}
-	if !confirmMove(ws) {
+	if !confirmMove(ws, o.Event, h) {
 		_ = ws.Close()
 		return nil, errHandoffRejected
 	}
@@ -369,16 +392,34 @@ func dialMove(h *parallelSession, o handoffOffer) (*sessionResources, error) {
 
 // confirmMove verifies that the receiving gateway can still reach this
 // connection when the last participant in the batch has arrived.
-func confirmMove(ws *websocket.Conn) bool {
+func confirmMove(ws *websocket.Conn, event string, h *parallelSession) bool {
 	ws.SetReadLimit(128)
 	defer ws.SetReadLimit(0)
-	kind, data, err := ws.ReadMessage()
-	if err != nil || kind != websocket.TextMessage || string(data) != "prepare" {
+	confirmed := false
+	for {
+		if ws.SetReadDeadline(time.Now().Add(time.Minute)) != nil {
+			return false
+		}
+		kind, data, err := ws.ReadMessage()
+		if err != nil || kind != websocket.TextMessage {
+			return false
+		}
+		if confirmed && string(data) == event {
+			return ws.SetReadDeadline(time.Time{}) == nil && ws.SetWriteDeadline(time.Time{}) == nil
+		}
+		if !prepareMove(ws, data, h, confirmed && event != drainFeature) {
+			return false
+		}
+		confirmed = true
+	}
+}
+
+func prepareMove(ws *websocket.Conn, data []byte, h *parallelSession, invalidRepeat bool) bool {
+	h.mu.Lock()
+	ended := h.ended
+	h.mu.Unlock()
+	if ended || string(data) != "prepare" || invalidRepeat {
 		return false
 	}
-	if ws.WriteMessage(websocket.TextMessage, []byte("ready")) != nil {
-		return false
-	}
-	kind, data, err = ws.ReadMessage()
-	return err == nil && kind == websocket.TextMessage && string(data) == moveFeature
+	return ws.SetWriteDeadline(time.Now().Add(10*time.Second)) == nil && ws.WriteMessage(websocket.TextMessage, []byte("ready")) == nil
 }

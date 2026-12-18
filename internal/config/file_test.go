@@ -53,11 +53,6 @@ func TestDefaultConfigPathWindowsUsesLocalAppData(t *testing.T) {
 	require.Contains(t, path, `AppData\Local\fortunnels\fortunnels.yml`)
 }
 
-func TestAuthtokenFromFileMissing(t *testing.T) {
-	t.Setenv(envConfigPath, filepath.Join(t.TempDir(), "missing.yml"))
-	require.Empty(t, AuthtokenFromFile())
-}
-
 func TestSaveAuthtoken_StaleWorldReadableTempDoesNotExposeToken(t *testing.T) {
 	if runtime.GOOS == goosWindows {
 		t.Skip("POSIX permission bits")

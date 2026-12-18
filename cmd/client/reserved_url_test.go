@@ -62,7 +62,9 @@ func TestQuotaHintsFromServerResponse(t *testing.T) {
 				_, _ = fmt.Fprintf(w, `{"error":"forbidden","code":"quota_exceeded","quota":%q}`, tc.quota)
 			}))
 			defer server.Close()
-			_, err := ctrl.CreateTunnelWithClient(server.URL, "localhost:3000", "http", "", server.Client(), "", "")
+			_, err := ctrl.CreateTunnelWithRetry(t.Context(), &ctrl.CreateRequest{
+				ServerURL: server.URL, LocalAddr: "localhost:3000", Protocol: "http", Client: server.Client(),
+			}, ctrl.DefaultInUseRetry(), nil)
 			require.Error(t, err)
 			got := withReservationHint(err).Error()
 			assert.Contains(t, got, tc.want)
@@ -97,7 +99,9 @@ func TestServerGuidanceReplacesLegacyHints(t *testing.T) {
 			_, _ = fmt.Fprintf(w, `{"code":%q,"guidance":"new %%s advice","message":"old message"}`, tc.code)
 		}))
 		t.Cleanup(server.Close)
-		_, err := ctrl.CreateTunnelWithClient(server.URL, "localhost:5432", "tcp", "", server.Client(), tc.bearer, "")
+		_, err := ctrl.CreateTunnelWithRetry(t.Context(), &ctrl.CreateRequest{
+			ServerURL: server.URL, LocalAddr: "localhost:5432", Protocol: "tcp", Client: server.Client(), Bearer: tc.bearer,
+		}, ctrl.DefaultInUseRetry(), nil)
 		require.Error(t, err)
 		got := auth.MapCreateTunnelAuthError(err, tc.bearer, true, "tcp")
 		if got == nil {

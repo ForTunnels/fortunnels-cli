@@ -141,7 +141,7 @@ func readLifecycleFrames(reader *bufio.Reader, setup lifecycleSetup) {
 		if (setup.ready != nil && setup.ready.inboxID != "" && record.TunnelID != setup.ready.inboxID) || (setup.tunnelID != "" && record.TunnelID == "") {
 			continue
 		}
-		if (record.Event == handoffFeature || record.Event == moveFeature) && setup.offer != nil && record.TunnelID == setup.tunnelID {
+		if (record.Event == handoffFeature || record.Event == moveFeature || record.Event == drainFeature) && setup.offer != nil && record.TunnelID == setup.tunnelID {
 			setup.offer(line)
 			continue
 		}
@@ -186,16 +186,19 @@ type parallelSession struct {
 	parallelState
 }
 
+type moveCapabilities struct{ moveEnabled, drainEnabled bool }
+
 type parallelState struct {
-	mu          sync.Mutex
-	source      *sessionResources
-	next        *sessionResources
-	connecting  bool
-	moveEnabled bool
-	moving      chan struct{}
-	opening     int
-	ended       bool
-	closeOnce   sync.Once
+	mu         sync.Mutex
+	source     *sessionResources
+	next       *sessionResources
+	connecting bool
+	moveCapabilities
+	staging   bool
+	moving    chan struct{}
+	opening   int
+	ended     bool
+	closeOnce sync.Once
 }
 
 // Only the authenticated host from the initial configuration can receive
@@ -222,7 +225,7 @@ func (h *parallelSession) offer(line string) {
 	if err != nil || len(raw) != 32 {
 		return
 	}
-	if o.Event == moveFeature && o.Source > 0 && o.Destination == 0 {
+	if (o.Event == moveFeature || o.Event == drainFeature) && o.Source > 0 && o.Destination == 0 {
 		offerMove(h, o)
 		return
 	}
@@ -254,6 +257,7 @@ func (h *parallelSession) dial(o handoffOffer) (*sessionResources, error) {
 	d.headers.Set(handoffHeader, handoffFeature)
 	d.headers.Set(handoffGrant, o.Grant)
 	d.headers.Set(moveHeader, moveFeature)
+	d.headers.Set(drainHeader, drainFeature)
 	d.headers.Set(handoffGeneration, strconv.FormatInt(o.Destination, 10))
 	ctx, cancel := context.WithTimeout(h.ctx, 15*time.Second)
 	defer cancel()
@@ -263,6 +267,7 @@ func (h *parallelSession) dial(o handoffOffer) (*sessionResources, error) {
 	if err == nil && result.response != nil {
 		h.mu.Lock()
 		h.moveEnabled = result.response.Header.Get(moveHeader) == moveFeature
+		h.drainEnabled = result.response.Header.Get(drainHeader) == drainFeature
 		h.mu.Unlock()
 	}
 	return result.resources, err
@@ -385,7 +390,7 @@ func (h *parallelSession) AcceptStream() (*smux.Stream, error) {
 
 func (h *parallelSession) OpenStream() (*smux.Stream, error) {
 	h.mu.Lock()
-	for h.moving != nil {
+	for h.moving != nil && !h.staging {
 		done := h.moving
 		h.mu.Unlock()
 		select {

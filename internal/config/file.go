@@ -151,19 +151,6 @@ func writeOwnerOnlyFile(name string, data []byte) error {
 	return nil
 }
 
-// AuthtokenFromFile loads agent.authtoken from the default config path when present.
-func AuthtokenFromFile() string {
-	path, err := DefaultConfigPath()
-	if err != nil {
-		return ""
-	}
-	fc, err := LoadFileConfig(path)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(fc.Agent.Authtoken)
-}
-
 // LoadRuntimeFileConfig reads the optional runtime configuration once.
 func LoadRuntimeFileConfig() (*FileConfig, error) {
 	// An explicit FORTUNNELS_CONFIG resolves without a user config directory.
