@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fortunnels/client/internal/lifecycle"
 	"github.com/fortunnels/client/internal/serverorigin"
-	"github.com/fortunnels/client/internal/support"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
@@ -86,7 +86,7 @@ func (p *LifecyclePoll) decode(body io.Reader) pollResult {
 		p.Notices.observe(payload.ClientSupport)
 	}
 	result.status = tunnelStatusFromPayload(&payload)
-	outcome := support.DecodeOutcome(wire.RawOutcome, false)
+	outcome := lifecycle.DecodeOutcome(wire.RawOutcome, false)
 	if outcome == nil {
 		result.reason = trafficQuotaErrorFromPayload(&payload, p.ID)
 		result.terminal = result.reason != nil || !payload.Exists || result.status == StatusExpired

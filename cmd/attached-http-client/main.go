@@ -44,12 +44,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	runtime := config.RuntimeSettings{
+	runtime := dp.RuntimeSettings{
 		PingInterval:          200 * time.Millisecond,
 		PingTimeout:           2 * time.Second,
 		SmuxKeepAliveInterval: 10 * time.Second,
 		SmuxKeepAliveTimeout:  60 * time.Second,
-		WatchInterval:         200 * time.Millisecond,
 	}
 	fmt.Printf("ATTACHING tunnel=%s local=%s\n", *tunnelID, *localAddr)
 	reporter := dp.NewBackendStateReporter("http")

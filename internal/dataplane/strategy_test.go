@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/fortunnels/client/internal/config"
 )
 
 func TestNewStrategy(t *testing.T) {
@@ -25,7 +23,7 @@ func TestNewStrategy(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			strategy := NewStrategy(tt.kind, "https://example.com", "tunnel-123", "token",
-				"127.0.0.1:8080", "127.0.0.1:9000", managerTestSettings(), config.EncryptionSettings{},
+				"127.0.0.1:8080", "127.0.0.1:9000", managerTestSettings(), EncryptionSettings{},
 				time.Second, 30*time.Second)
 
 			require.Contains(t, strategy.Description, tt.wantDesc)
@@ -139,7 +137,7 @@ func TestRunReconnecting_DTLSRemoteDNSFailuresRetry(t *testing.T) {
 			}
 			strategy := NewStrategy(
 				"dtls", "https://remote.example", "t1", "auth", "127.0.0.1:53", "127.0.0.1:0",
-				config.RuntimeSettings{DTLSPort: 4444}, config.EncryptionSettings{}, time.Millisecond, time.Millisecond,
+				RuntimeSettings{DTLSPort: 4444}, EncryptionSettings{}, time.Millisecond, time.Millisecond,
 			)
 			err := strategy.RunContext(ctx)
 			require.ErrorIs(t, err, context.Canceled)
@@ -179,13 +177,16 @@ func TestStartDataPlaneUDPContext_ListenFailureIsPermanent(t *testing.T) {
 	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer listener.Close()
-	err = StartDataPlaneUDPContext(t.Context(), "http://127.0.0.1:1", "t1", "127.0.0.1:53", listener.LocalAddr().String(), config.RuntimeSettings{}, config.EncryptionSettings{}, "auth")
+	err = StartDataPlaneUDPContext(t.Context(), &UDPStartConfig{
+		ServerURL: "http://127.0.0.1:1", TunnelID: "t1", Dst: "127.0.0.1:53", ListenAddr: listener.LocalAddr().String(),
+		Runtime: RuntimeSettings{}, Encryption: EncryptionSettings{}, DPAuthToken: "auth",
+	})
 	var permanent permanentError
 	require.ErrorAs(t, err, &permanent)
 	require.Contains(t, err.Error(), "listen udp")
 	for _, kind := range []string{"ws", "quic", "dtls"} {
 		t.Run(kind, func(t *testing.T) {
-			strategy := NewStrategy(kind, "http://127.0.0.1:1", "t1", "auth", "127.0.0.1:53", listener.LocalAddr().String(), config.RuntimeSettings{}, config.EncryptionSettings{}, time.Hour, time.Hour)
+			strategy := NewStrategy(kind, "http://127.0.0.1:1", "t1", "auth", "127.0.0.1:53", listener.LocalAddr().String(), RuntimeSettings{}, EncryptionSettings{}, time.Hour, time.Hour)
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			var permanent permanentError

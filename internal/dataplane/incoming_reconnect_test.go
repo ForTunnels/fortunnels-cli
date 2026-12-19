@@ -17,8 +17,6 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	"github.com/xtaci/smux"
-
-	"github.com/fortunnels/client/internal/config"
 )
 
 func TestNewIncomingDataPlaneManager_UsesConfiguredBackoff(t *testing.T) {
@@ -34,9 +32,9 @@ func TestNewIncomingDataPlaneManager_UsesConfiguredBackoff(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tunnel := IncomingTunnel{
 				ServerURL: "http://example.com", TunnelID: "t1", AuthToken: "auth",
-				Backoff: config.ReconnectBackoff{Initial: tt.initial, Max: tt.maximum},
+				Backoff: ReconnectBackoff{Initial: tt.initial, Max: tt.maximum},
 			}
-			mgr := newIncomingDataPlaneManager(&tunnel, config.RuntimeSettings{})
+			mgr := newIncomingDataPlaneManager(&tunnel, RuntimeSettings{})
 			defer mgr.Close()
 			require.Equal(t, tt.wantInit, mgr.bounds.init)
 			require.Equal(t, tt.wantMax, mgr.bounds.max)
@@ -165,7 +163,7 @@ func TestStartDataPlaneServeIncoming_RejectedSessionsBackOff(t *testing.T) {
 	defer server.Close()
 	tunnel := IncomingTunnel{
 		ServerURL: server.URL, TunnelID: "t1", AuthToken: "auth",
-		Backoff: config.ReconnectBackoff{Initial: 20 * time.Millisecond, Max: 320 * time.Millisecond},
+		Backoff: ReconnectBackoff{Initial: 20 * time.Millisecond, Max: 320 * time.Millisecond},
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

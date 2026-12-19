@@ -9,8 +9,6 @@ import (
 	"net"
 	"strconv"
 	"strings"
-
-	"github.com/fortunnels/client/internal/support"
 )
 
 var errUDPPortRange = errors.New("port must be between 0 and 65535")
@@ -62,7 +60,7 @@ func validateUDPAddress(address string) error {
 	if strings.HasPrefix(port, "+") || strings.HasPrefix(port, "-") {
 		digits = port[1:]
 	}
-	if support.ParsePort(digits) == "" {
+	if parsePort(digits) == "" {
 		return nil
 	}
 	number, err := strconv.ParseInt(port, 10, 32)

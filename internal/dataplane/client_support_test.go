@@ -14,7 +14,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/fortunnels/client/internal/config"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
@@ -26,7 +25,7 @@ func TestDataPlaneRefusalStopsBothDialPaths(t *testing.T) {
 		_, _ = io.WriteString(w, `{"code":"client_retired","message":"bad"}`)
 	}))
 	defer server.Close()
-	settings := config.RuntimeSettings{}
+	settings := RuntimeSettings{}
 	sess, _, cleanup, err := createDataPlaneSessionWithFeatures(
 		dataPlaneEndpoint{serverURL: server.URL, tunnelID: "test", authToken: "credential"},
 		settings,
@@ -36,7 +35,7 @@ func TestDataPlaneRefusalStopsBothDialPaths(t *testing.T) {
 	require.True(t, protocolv1.IsClientRefusal(err))
 	var permanent permanentError
 	require.ErrorAs(t, err, &permanent)
-	mgr := NewManager(server.URL, "test", "credential", time.Millisecond, time.Millisecond, settings)
+	mgr := newManagerForTest(server.URL, "test", "credential", time.Millisecond, time.Millisecond, settings)
 	defer mgr.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()

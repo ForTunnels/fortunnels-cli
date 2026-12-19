@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: PROPRIETARY
 // Copyright (c) 2026 ForTunnels
 
-package support
+package terminal
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 )
 
-func TestSanitizeTerminalText(t *testing.T) {
+func TestSanitizeText(t *testing.T) {
 	tests := []struct{ name, in, want string }{
 		{"plain text", "https://app.example/path", "https://app.example/path"},
 		{"newline and carriage return", "ok\r\nFORGED LINE", "okFORGED LINE"},
@@ -21,13 +20,7 @@ func TestSanitizeTerminalText(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, SanitizeTerminalText(tt.in))
+			assert.Equal(t, tt.want, SanitizeText(tt.in))
 		})
 	}
-}
-
-func TestServerTextLimitsDisplayedRunes(t *testing.T) {
-	text := strings.Repeat("界", 512)
-	assert.Equal(t, text, ServerText([]byte(`"\u0000\u202e`+text+`overflow"`)))
-	assert.Empty(t, ServerText([]byte(`{}`)))
 }

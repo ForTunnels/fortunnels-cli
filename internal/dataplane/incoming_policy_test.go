@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/fortunnels/client/internal/config"
 	sec "github.com/fortunnels/client/internal/security"
 )
 
@@ -138,7 +137,7 @@ func isTimeoutError(err error) bool {
 
 func TestServeIncomingStream_EncryptsPayloadAfterSetupAck(t *testing.T) {
 	const psk = "0123456789abcdef0123456789abcdef"
-	enc := config.EncryptionSettings{Enabled: true, PSK: psk}
+	enc := EncryptionSettings{Enabled: true, PSK: psk}
 	received := make(chan string, 1)
 	addr, cleanup := createTestTCPServer(t, func(c net.Conn) {
 		defer c.Close()
@@ -186,7 +185,7 @@ func TestServeIncomingStream_EncryptedStreamKeepsHalfClose(t *testing.T) {
 	halfCloseIdleTimeout = 400 * time.Millisecond
 	t.Cleanup(func() { halfCloseIdleTimeout = previous })
 	const psk = "0123456789abcdef0123456789abcdef"
-	enc := config.EncryptionSettings{Enabled: true, PSK: psk}
+	enc := EncryptionSettings{Enabled: true, PSK: psk}
 	addr, cleanup := createTestTCPServer(t, func(c net.Conn) {
 		defer c.Close()
 		_, _ = c.Write([]byte("bye"))
@@ -236,7 +235,7 @@ func TestServeIncomingUDPStream_RejectsDestinationOutsideTarget(t *testing.T) {
 
 var errNegotiationCaptured = errors.New("negotiation captured")
 
-func exerciseIncomingNegotiation(t *testing.T, line string, enc config.EncryptionSettings) (*sec.ClientStreamNegotiation, string) {
+func exerciseIncomingNegotiation(t *testing.T, line string, enc EncryptionSettings) (*sec.ClientStreamNegotiation, string) {
 	t.Helper()
 	oldDial, oldWrap := dialBackend, wrapClientStream
 	t.Cleanup(func() { dialBackend = oldDial; wrapClientStream = oldWrap })
@@ -245,7 +244,7 @@ func exerciseIncomingNegotiation(t *testing.T, line string, enc config.Encryptio
 	var n *sec.ClientStreamNegotiation
 	var dials int
 	dialBackend = func(string, string) (net.Conn, error) { dials++; return backend, nil }
-	wrapClientStream = func(_ io.ReadWriteCloser, _ string, _ config.EncryptionSettings, got *sec.ClientStreamNegotiation) (io.ReadWriteCloser, error) {
+	wrapClientStream = func(_ io.ReadWriteCloser, _ string, _ EncryptionSettings, got *sec.ClientStreamNegotiation) (io.ReadWriteCloser, error) {
 		n = got
 		return nil, errNegotiationCaptured
 	}
@@ -262,7 +261,7 @@ func exerciseIncomingNegotiation(t *testing.T, line string, enc config.Encryptio
 
 func TestServeIncomingStream_AcceptsV2Offer(t *testing.T) {
 	line := testV2Preface("127.0.0.1:8000")
-	n, ack := exerciseIncomingNegotiation(t, line, config.EncryptionSettings{Enabled: true})
+	n, ack := exerciseIncomingNegotiation(t, line, EncryptionSettings{Enabled: true})
 	require.True(t, n.V2)
 	require.Equal(t, []byte(line), n.Transcript)
 	require.Equal(t, "000102030405060708090a0b0c0d0e0f", sec.EncodeStreamSalt(n.ServerSalt))
@@ -273,7 +272,7 @@ func TestServeIncomingStream_AcceptsV2Offer(t *testing.T) {
 }
 
 func TestServeIncomingStream_NoOfferSelectsGuardedLegacy(t *testing.T) {
-	n, ack := exerciseIncomingNegotiation(t, `{"dst":"127.0.0.1:8000","proto":"tcp","psk":true,"psk_salt":42}`, config.EncryptionSettings{Enabled: true})
+	n, ack := exerciseIncomingNegotiation(t, `{"dst":"127.0.0.1:8000","proto":"tcp","psk":true,"psk_salt":42}`, EncryptionSettings{Enabled: true})
 	require.NotNil(t, n)
 	require.False(t, n.V2)
 	require.Equal(t, setupAck+"\n", ack)
@@ -281,12 +280,12 @@ func TestServeIncomingStream_NoOfferSelectsGuardedLegacy(t *testing.T) {
 
 func TestServeIncomingStream_OfferIgnoredWithoutEncrypt(t *testing.T) {
 	line := `{"dst":"127.0.0.1:8000","proto":"tcp","psk":"v2","psk_salt":42}`
-	n, ack := exerciseIncomingNegotiation(t, line, config.EncryptionSettings{})
+	n, ack := exerciseIncomingNegotiation(t, line, EncryptionSettings{})
 	require.Nil(t, n)
 	require.Equal(t, setupAck+"\n", ack)
 }
 
-func assertIncomingSetupRefused(t *testing.T, line string, enc config.EncryptionSettings) error {
+func assertIncomingSetupRefused(t *testing.T, line string, enc EncryptionSettings) error {
 	t.Helper()
 	old := dialBackend
 	t.Cleanup(func() { dialBackend = old })
@@ -308,14 +307,14 @@ func TestServeIncomingStream_MalformedOfferSaltIsRefused(t *testing.T) {
 		`{"dst":"127.0.0.1:8000","proto":"tcp","psk":"v2","psk_salt":42}`,
 		`{"dst":"127.0.0.1:8000","proto":"tcp","psk":"v2","psk_salt":"bad"}`,
 	} {
-		err := assertIncomingSetupRefused(t, line, config.EncryptionSettings{Enabled: true})
+		err := assertIncomingSetupRefused(t, line, EncryptionSettings{Enabled: true})
 		require.ErrorContains(t, err, "malformed stream salt")
 	}
 }
 
 func TestServeIncomingStream_RequireV2RefusesLegacyServer(t *testing.T) {
 	line := `{"dst":"127.0.0.1:8000","proto":"tcp","psk_salt":42}`
-	err := assertIncomingSetupRefused(t, line, config.EncryptionSettings{Enabled: true, RequireV2: true})
+	err := assertIncomingSetupRefused(t, line, EncryptionSettings{Enabled: true, RequireV2: true})
 	require.ErrorIs(t, err, errStreamV2Required)
 }
 
@@ -331,7 +330,7 @@ func TestServeIncomingUDPStream_PassesNoNegotiation(t *testing.T) {
 	old := wrapClientStream
 	t.Cleanup(func() { wrapClientStream = old })
 	called := false
-	wrapClientStream = func(_ io.ReadWriteCloser, _ string, _ config.EncryptionSettings, n *sec.ClientStreamNegotiation) (io.ReadWriteCloser, error) {
+	wrapClientStream = func(_ io.ReadWriteCloser, _ string, _ EncryptionSettings, n *sec.ClientStreamNegotiation) (io.ReadWriteCloser, error) {
 		called = true
 		require.Nil(t, n)
 		return nil, errNegotiationCaptured

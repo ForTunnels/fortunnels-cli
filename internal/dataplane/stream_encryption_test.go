@@ -24,7 +24,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/chacha20poly1305"
 
-	"github.com/fortunnels/client/internal/config"
 	sec "github.com/fortunnels/client/internal/security"
 )
 
@@ -164,7 +163,7 @@ func TestWrapClientStream_ClientFramesMatchTheServerFormat(t *testing.T) {
 	setup := []string{testV2Preface("127.0.0.1:80"), testV2Ack()}
 	toServer, toClient := &bytes.Buffer{}, &bytes.Buffer{}
 	client, err := WrapClientStream(splitConn{Reader: toClient, Writer: toServer, Closer: io.NopCloser(nil)}, "t-1",
-		config.EncryptionSettings{Enabled: true, PSK: psk}, testStreamNegotiation(t, setup...))
+		EncryptionSettings{Enabled: true, PSK: psk}, testStreamNegotiation(t, setup...))
 	require.NoError(t, err)
 	server := newV2ServerPeer(t, splitConn{Reader: toServer, Writer: toClient}, psk, "t-1", setup...)
 
@@ -189,7 +188,7 @@ func TestWrapClientStream_RejectsServerFramesForOtherSetupLines(t *testing.T) {
 	_, err := server.Write([]byte("reply"))
 	require.NoError(t, err)
 	client, err := WrapClientStream(splitConn{Reader: toClient, Writer: io.Discard, Closer: io.NopCloser(nil)}, "t-1",
-		config.EncryptionSettings{Enabled: true, PSK: psk}, testStreamNegotiation(t, testV2Preface("127.0.0.1:81"), testV2Ack()))
+		EncryptionSettings{Enabled: true, PSK: psk}, testStreamNegotiation(t, testV2Preface("127.0.0.1:81"), testV2Ack()))
 	require.NoError(t, err)
 
 	_, err = client.Read(make([]byte, 16))
@@ -208,7 +207,7 @@ func TestDataPlaneFeaturesFromResponse_ReadsStreamEncryptionV2(t *testing.T) {
 
 func TestWrapClientStream_RequireV2RefusesNonV2(t *testing.T) {
 	base := splitConn{Reader: &bytes.Buffer{}, Writer: io.Discard, Closer: io.NopCloser(strings.NewReader(""))}
-	enc := config.EncryptionSettings{Enabled: true, RequireV2: true, PSK: "key"}
+	enc := EncryptionSettings{Enabled: true, RequireV2: true, PSK: "key"}
 	for _, n := range []*sec.ClientStreamNegotiation{nil, {}} {
 		_, err := WrapClientStream(base, "t", enc, n)
 		require.ErrorIs(t, err, errStreamV2Required)
@@ -218,7 +217,7 @@ func TestWrapClientStream_RequireV2RefusesNonV2(t *testing.T) {
 }
 
 func TestReverseUDPWS_RequireV2NeedsServerToken(t *testing.T) {
-	_, err := setupReverseUDPStream(nil, reverseUDPPreface{}, config.EncryptionSettings{Enabled: true, RequireV2: true}, dataPlaneFeatures{})
+	_, err := setupReverseUDPStream(nil, reverseUDPPreface{}, EncryptionSettings{Enabled: true, RequireV2: true}, dataPlaneFeatures{})
 	var permanent permanentError
 	require.ErrorAs(t, err, &permanent)
 	require.ErrorIs(t, err, errStreamV2Required)
@@ -263,7 +262,7 @@ func upgradeCountingServer(t *testing.T, features string) (*httptest.Server, *at
 
 func TestEnsureSessionContext_EncryptingClientAcceptsLegacyServerByDefault(t *testing.T) {
 	server, dials, requested := upgradeCountingServer(t, dataPlaneFeatureUDPFlowV1)
-	tunnel := IncomingTunnel{ServerURL: server.URL, TunnelID: "t-1", Encryption: config.EncryptionSettings{Enabled: true, PSK: "k"}}
+	tunnel := IncomingTunnel{ServerURL: server.URL, TunnelID: "t-1", Encryption: EncryptionSettings{Enabled: true, PSK: "k"}}
 	tunnel.Backoff.Initial, tunnel.Backoff.Max = time.Millisecond, 5*time.Millisecond
 	mgr := newIncomingDataPlaneManager(&tunnel, managerTestSettings())
 	t.Cleanup(mgr.Close)

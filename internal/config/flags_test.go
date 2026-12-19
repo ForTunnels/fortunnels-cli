@@ -263,13 +263,27 @@ func TestParse_EncryptRequireV2Flag(t *testing.T) {
 	cfg, err := testParseWithArgs(t, []string{"client", "--encrypt", "--encrypt-require-v2", "--psk", "0123456789abcdef0123456789abcdef"})
 	require.NoError(t, err)
 	require.True(t, cfg.EncryptRequireV2)
-	require.True(t, cfg.EncryptionSettings().RequireV2)
 }
 
-func TestParse_BackoffFlagsReachReconnectBackoff(t *testing.T) {
+func TestParse_BackoffFlags(t *testing.T) {
 	cfg, err := testParseWithArgs(t, []string{"client", "--backoff-initial", "3", "--backoff-max", "45", "tcp", "5433"})
 	require.NoError(t, err)
-	assert.Equal(t, ReconnectBackoff{Initial: 3 * time.Second, Max: 45 * time.Second}, cfg.ReconnectBackoff())
+	assert.Equal(t, 3*time.Second, cfg.BackoffInitial)
+	assert.Equal(t, 45*time.Second, cfg.BackoffMax)
+}
+
+func TestGetEnvTrimmed(t *testing.T) {
+	t.Setenv("TEST_ENV_TRIM", "  value  ")
+	if got := getEnvTrimmed("TEST_ENV_TRIM"); got != "value" {
+		t.Fatalf("getEnvTrimmed() = %q, want value", got)
+	}
+	t.Setenv("TEST_ENV_BLANK", "   ")
+	if got := getEnvTrimmed("TEST_ENV_BLANK"); got != "" {
+		t.Fatalf("getEnvTrimmed(blank) = %q, want empty", got)
+	}
+	if got := getEnvTrimmed("TEST_ENV_MISSING_XYZ"); got != "" {
+		t.Fatalf("getEnvTrimmed(missing) = %q, want empty", got)
+	}
 }
 
 func TestApplySecretSourcesFromEnv(t *testing.T) {

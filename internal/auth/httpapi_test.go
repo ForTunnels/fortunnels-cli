@@ -10,8 +10,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/fortunnels/client/internal/config"
 )
 
 func TestSetupAuthentication_ExplicitTokenFlagWinsOverLogin(t *testing.T) {
@@ -22,18 +20,18 @@ func TestSetupAuthentication_ExplicitTokenFlagWinsOverLogin(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	cfg := &config.Config{
+	cfg := ClientOptions{
 		ServerURL:         srv.URL,
 		Token:             "explicit-token",
 		TokenFlagProvided: true,
 		Login:             "alice",
 		Password:          "secret",
 	}
-	client, bearer, csrf, err := SetupAuthentication(cfg)
+	session, err := SetupAuthentication(cfg)
 	require.NoError(t, err)
-	assert.Nil(t, client)
-	assert.Equal(t, "explicit-token", bearer)
-	assert.Empty(t, csrf)
+	assert.Nil(t, session.Client)
+	assert.Equal(t, "explicit-token", session.Bearer)
+	assert.Empty(t, session.CSRF)
 }
 
 func TestSetupAuthentication_LoginWinsOverConfigFileToken(t *testing.T) {
@@ -53,18 +51,18 @@ func TestSetupAuthentication_LoginWinsOverConfigFileToken(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	cfg := &config.Config{
+	cfg := ClientOptions{
 		ServerURL:           srv.URL,
 		Token:               "ft_from_config_file",
 		TokenFromConfigFile: true,
 		Login:               "alice",
 		Password:            "secret",
 	}
-	client, bearer, _, err := SetupAuthentication(cfg)
+	session, err := SetupAuthentication(cfg)
 	require.NoError(t, err)
 	assert.True(t, sawLogin)
-	assert.NotNil(t, client)
-	assert.Empty(t, bearer)
+	assert.NotNil(t, session.Client)
+	assert.Empty(t, session.Bearer)
 }
 
 func TestSetupAuthentication_ConfigFileTokenBearer(t *testing.T) {
@@ -75,16 +73,16 @@ func TestSetupAuthentication_ConfigFileTokenBearer(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	cfg := &config.Config{
+	cfg := ClientOptions{
 		ServerURL:           srv.URL,
 		Token:               "ft_from_config_file",
 		TokenFromConfigFile: true,
 	}
-	client, bearer, csrf, err := SetupAuthentication(cfg)
+	session, err := SetupAuthentication(cfg)
 	require.NoError(t, err)
-	assert.Nil(t, client)
-	assert.Equal(t, "ft_from_config_file", bearer)
-	assert.Empty(t, csrf)
+	assert.Nil(t, session.Client)
+	assert.Equal(t, "ft_from_config_file", session.Bearer)
+	assert.Empty(t, session.CSRF)
 }
 
 func TestSetupAuthentication_ConfigFileMalformedJWTFails(t *testing.T) {
@@ -95,15 +93,15 @@ func TestSetupAuthentication_ConfigFileMalformedJWTFails(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	cfg := &config.Config{
+	cfg := ClientOptions{
 		ServerURL:           srv.URL,
 		Token:               "stale-invalid-token",
 		TokenFromConfigFile: true,
 	}
-	client, bearer, csrf, err := SetupAuthentication(cfg)
+	session, err := SetupAuthentication(cfg)
 	require.Error(t, err)
-	assert.Nil(t, client)
-	assert.Empty(t, bearer)
-	assert.Empty(t, csrf)
+	assert.Nil(t, session.Client)
+	assert.Empty(t, session.Bearer)
+	assert.Empty(t, session.CSRF)
 	assert.Contains(t, err.Error(), "fortunnels.yml authtoken is expired or invalid")
 }

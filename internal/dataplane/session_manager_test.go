@@ -20,8 +20,6 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	"github.com/xtaci/smux"
-
-	"github.com/fortunnels/client/internal/config"
 )
 
 func heldManagerUpgrade(t *testing.T) (*httptest.Server, <-chan struct{}, <-chan struct{}, func()) {
@@ -49,13 +47,13 @@ func heldManagerUpgrade(t *testing.T) (*httptest.Server, <-chan struct{}, <-chan
 	return server, requested, closed, unblock
 }
 
-func managerTestSettings() config.RuntimeSettings {
-	return config.RuntimeSettings{PingInterval: time.Hour, PingTimeout: time.Second, SmuxKeepAliveInterval: time.Hour, SmuxKeepAliveTimeout: 2 * time.Hour}
+func managerTestSettings() RuntimeSettings {
+	return RuntimeSettings{PingInterval: time.Hour, PingTimeout: time.Second, SmuxKeepAliveInterval: time.Hour, SmuxKeepAliveTimeout: 2 * time.Hour}
 }
 
 func TestManagerEnsureSession_LockFreeDuringDial(t *testing.T) {
 	server, requested, _, release := heldManagerUpgrade(t)
-	mgr := NewManager(server.URL, "t1", "auth", time.Millisecond, time.Second, managerTestSettings())
+	mgr := newManagerForTest(server.URL, "t1", "auth", time.Millisecond, time.Second, managerTestSettings())
 	defer mgr.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -83,7 +81,7 @@ func TestManagerEnsureSession_LockFreeDuringDial(t *testing.T) {
 
 func TestManagerEnsureSession_CloseDuringDialDiscardsSession(t *testing.T) {
 	server, requested, closed, release := heldManagerUpgrade(t)
-	mgr := NewManager(server.URL, "t1", "auth", time.Millisecond, time.Second, managerTestSettings())
+	mgr := newManagerForTest(server.URL, "t1", "auth", time.Millisecond, time.Second, managerTestSettings())
 	defer mgr.Close()
 	done := make(chan error, 1)
 	go func() { _, err := mgr.EnsureSessionContext(t.Context()); done <- err }()
@@ -124,7 +122,7 @@ func TestManagerEnsureSession_DialFailureLogOmitsAuthToken(t *testing.T) {
 	previous := log.Writer()
 	log.SetOutput(&output)
 	defer log.SetOutput(previous)
-	mgr := NewManager(server.URL, "t1", "private-auth-token", time.Second, time.Second, managerTestSettings())
+	mgr := newManagerForTest(server.URL, "t1", "private-auth-token", time.Second, time.Second, managerTestSettings())
 	defer mgr.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
@@ -167,7 +165,7 @@ func (c *resetConnStub) Close() error {
 }
 
 func TestManagerEnsureSession_StoppedAfterClose(t *testing.T) {
-	mgr := NewManager("http://example.com", "tunnel-123", "", time.Millisecond, 10*time.Millisecond, config.RuntimeSettings{})
+	mgr := newManagerForTest("http://example.com", "tunnel-123", "", time.Millisecond, 10*time.Millisecond, RuntimeSettings{})
 	sess, conn := &resetSessionStub{}, &resetConnStub{}
 	mgr.sess, mgr.conn = sess, conn
 
@@ -183,7 +181,7 @@ func TestManagerEnsureSession_StoppedAfterClose(t *testing.T) {
 }
 
 func TestManagerEnsureSession_ReleasesLockDuringBackoff(t *testing.T) {
-	mgr := NewManager("http://127.0.0.1:1", "tunnel-123", "", 2*time.Second, 2*time.Second, config.RuntimeSettings{})
+	mgr := newManagerForTest("http://127.0.0.1:1", "tunnel-123", "", 2*time.Second, 2*time.Second, RuntimeSettings{})
 	go func() {
 		_, _ = mgr.EnsureSessionContext(t.Context())
 	}()
@@ -204,7 +202,7 @@ func TestManagerEnsureSession_ReleasesLockDuringBackoff(t *testing.T) {
 }
 
 func TestManagerResetSession_DiscardsFailedSessionBeforeReconnect(t *testing.T) {
-	mgr := NewManager("http://example.com", "tunnel-123", "", time.Millisecond, 10*time.Millisecond, config.RuntimeSettings{})
+	mgr := newManagerForTest("http://example.com", "tunnel-123", "", time.Millisecond, 10*time.Millisecond, RuntimeSettings{})
 	sess := &resetSessionStub{}
 	conn := &resetConnStub{}
 	mgr.sess = sess

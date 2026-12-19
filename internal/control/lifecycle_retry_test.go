@@ -14,7 +14,6 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 
-	"github.com/fortunnels/client/internal/config"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
@@ -67,9 +66,11 @@ func TestLifecycleWatchAttempt_ReportsServerSubscription(t *testing.T) {
 			defer server.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			runtime := config.RuntimeSettings{PingInterval: time.Hour, PingTimeout: time.Second}
+			settings := WatchSettings{PingInterval: time.Hour, PingTimeout: time.Second}
 
-			result := NewWatcher(nopOutput{}).lifecycleWatchAttempt(ctx, server.Client(), server.URL, "t1", "", runtime)
+			result := NewWatcher(nopOutput{}).lifecycleWatchAttempt(ctx, &lifecycleWatchRequest{
+				httpClient: server.Client(), serverURL: server.URL, tunnelID: "t1", settings: settings,
+			})
 
 			require.False(t, result.terminal)
 			require.Error(t, result.err, "the dropped connection must be reported")

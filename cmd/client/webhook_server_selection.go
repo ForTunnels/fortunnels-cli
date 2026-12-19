@@ -12,7 +12,7 @@ import (
 
 	"github.com/fortunnels/client/internal/config"
 	"github.com/fortunnels/client/internal/serverorigin"
-	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/internal/terminal"
 	"github.com/fortunnels/client/internal/webhookapi"
 )
 
@@ -123,7 +123,7 @@ func profileWebhookDestination() (webhookDestination, error) {
 
 func (f *webhookFlags) apiBearer(restrictAmbient bool) (string, error) {
 	if token := strings.TrimSpace(f.apiToken); token != "" {
-		fmt.Fprintf(os.Stderr, "%s--api-token was provided via CLI and is visible to other local users in process listings and shell history; prefer %s\n", support.TerminalEmoji("⚠️  "), envWebhookToken)
+		fmt.Fprintf(os.Stderr, "%s--api-token was provided via CLI and is visible to other local users in process listings and shell history; prefer %s\n", terminal.Emoji("⚠️  "), envWebhookToken)
 		return token, nil
 	}
 	token := strings.TrimSpace(os.Getenv(envWebhookToken))

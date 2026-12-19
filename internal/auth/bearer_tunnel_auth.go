@@ -9,28 +9,35 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/fortunnels/client/internal/config"
-	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/internal/tunnelerr"
 )
 
 var errCredentialRejected = errors.New("not accepted by the server")
 
+// CredentialSource identifies a bearer credential and where it came from, so
+// rejection guidance can point at the right place to update it.
+type CredentialSource struct {
+	Bearer         string
+	FromConfigFile bool
+	ConfigPath     string
+}
+
 // MapCreateTunnelAuthError returns a friendly error when tunnel create failed because
 // the server rejected a non-empty bearer credential (401).
-func MapCreateTunnelAuthError(createErr error, bearer string, fromConfigFile bool, protocol ...string) error {
-	if createErr == nil || strings.TrimSpace(bearer) == "" {
+func MapCreateTunnelAuthError(createErr error, source CredentialSource, protocol string) error {
+	if createErr == nil || strings.TrimSpace(source.Bearer) == "" {
 		return nil
 	}
 	if !isUnauthorizedTunnelCreateError(createErr) {
 		return nil
 	}
-	if guidance := support.ServerGuidance(createErr); guidance != "" {
-		if fromConfigFile {
-			return fmt.Errorf("saved credentials in %s were %w: %s", configPathHint(), errCredentialRejected, guidance)
+	if guidance := tunnelerr.ServerGuidance(createErr); guidance != "" {
+		if source.FromConfigFile {
+			return fmt.Errorf("saved credentials in %s were %w: %s", credentialConfigPath(source), errCredentialRejected, guidance)
 		}
 		return fmt.Errorf("bearer token from --token or FORTUNNELS_TOKEN was %w: %s", errCredentialRejected, guidance)
 	}
-	return errBearerRejectedAsGuest(fromConfigFile, firstProtocol(protocol))
+	return errBearerRejectedAsGuest(source, protocol)
 }
 
 func isUnauthorizedTunnelCreateError(err error) bool {
@@ -63,25 +70,25 @@ func TunnelLooksLikeGuest(s TunnelGuestSignals) bool {
 
 // CheckBearerNotRejectedAsGuest returns an error when the server created a guest tunnel
 // despite a non-empty bearer token (revoked, invalid, or expired on server).
-func CheckBearerNotRejectedAsGuest(bearer string, fromConfigFile bool, tun TunnelGuestSignals, protocol ...string) error {
-	if strings.TrimSpace(bearer) == "" || !TunnelLooksLikeGuest(tun) {
+func CheckBearerNotRejectedAsGuest(source CredentialSource, tun TunnelGuestSignals, protocol string) error {
+	if strings.TrimSpace(source.Bearer) == "" || !TunnelLooksLikeGuest(tun) {
 		return nil
 	}
-	return errBearerRejectedAsGuest(fromConfigFile, firstProtocol(protocol))
+	return errBearerRejectedAsGuest(source, protocol)
 }
 
-func errBearerRejectedAsGuest(fromConfigFile bool, protocol string) error {
+func errBearerRejectedAsGuest(source CredentialSource, protocol string) error {
 	if requiresAccount(protocol) {
-		if fromConfigFile {
+		if source.FromConfigFile {
 			return fmt.Errorf(
 				"saved credentials in %s were not accepted by the server (revoked, invalid, or expired); sign in with -login and -pass-stdin, then run this command again",
-				configPathHint(),
+				credentialConfigPath(source),
 			)
 		}
 		return fmt.Errorf("credentials were not accepted by the server (revoked, invalid, or expired); sign in with -login and -pass-stdin, then run this command again")
 	}
-	if fromConfigFile {
-		configPath := configPathHint()
+	if source.FromConfigFile {
+		configPath := credentialConfigPath(source)
 		return fmt.Errorf(
 			"saved authtoken in %s was not accepted by the server (revoked, invalid, or expired); "+
 				"update with `fortunnels config add-authtoken <new-token>` (create a token in dashboard Settings first), "+
@@ -107,17 +114,9 @@ func requiresAccount(protocol string) bool {
 	}
 }
 
-func firstProtocol(protocol []string) string {
-	if len(protocol) == 0 {
-		return ""
+func credentialConfigPath(source CredentialSource) string {
+	if path := strings.TrimSpace(source.ConfigPath); path != "" {
+		return path
 	}
-	return protocol[0]
-}
-
-func configPathHint() string {
-	path, err := config.DefaultConfigPath()
-	if err != nil {
-		return "fortunnels.yml"
-	}
-	return path
+	return "fortunnels.yml"
 }

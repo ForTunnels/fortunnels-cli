@@ -10,6 +10,11 @@ import (
 	"strings"
 )
 
+const (
+	schemeHTTP  = "http"
+	schemeHTTPS = "https"
+)
+
 // buildControlWebSocketURL builds a control-plane WebSocket URL for tunnel watch mode.
 func buildControlWebSocketURL(serverURL, tunnelID string) (string, error) {
 	u, err := url.Parse(serverURL)
@@ -22,9 +27,9 @@ func buildControlWebSocketURL(serverURL, tunnelID string) (string, error) {
 
 	var wsScheme string
 	switch u.Scheme {
-	case "http":
+	case schemeHTTP:
 		wsScheme = "ws"
-	case "https":
+	case schemeHTTPS:
 		wsScheme = "wss"
 	default:
 		return "", fmt.Errorf("unsupported server scheme: %s", u.Scheme)

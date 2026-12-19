@@ -17,7 +17,6 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/xtaci/smux"
 
-	"github.com/fortunnels/client/internal/config"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 	"github.com/fortunnels/client/shared/wsconn"
 )
@@ -29,7 +28,7 @@ type websocketDialResult struct {
 	response  *http.Response
 }
 
-func (m *Manager) dialSession(ctx context.Context, settings config.RuntimeSettings, handler LifecycleHandler) (websocketDialResult, error) {
+func (m *Manager) dialSession(ctx context.Context, settings RuntimeSettings, handler LifecycleHandler) (websocketDialResult, error) {
 	if m.endpoint.inboxGrant != nil {
 		return m.dialInboxSession(ctx, settings, handler)
 	}
@@ -57,13 +56,13 @@ type InboxGrant func(context.Context) (headers http.Header, retryable bool, err 
 
 // NewInboxAttachmentManager creates the data plane for a webhook inbox. The
 // manager owns grant retries, readiness, and reconnection of the live session.
-func NewInboxAttachmentManager(tunnel *IncomingTunnel, runtime config.RuntimeSettings, grant InboxGrant) *Manager {
+func NewInboxAttachmentManager(tunnel *IncomingTunnel, runtime RuntimeSettings, grant InboxGrant) *Manager {
 	mgr := newIncomingDataPlaneManager(tunnel, runtime)
 	mgr.endpoint.inboxGrant = grant
 	return mgr
 }
 
-func (m *Manager) dialInboxSession(ctx context.Context, settings config.RuntimeSettings, handler LifecycleHandler) (websocketDialResult, error) {
+func (m *Manager) dialInboxSession(ctx context.Context, settings RuntimeSettings, handler LifecycleHandler) (websocketDialResult, error) {
 	grantCtx, cancel := context.WithTimeout(ctx, inboxAttachmentTimeout)
 	headers, retryable, err := m.endpoint.inboxGrant(grantCtx)
 	cancel()
@@ -146,35 +145,17 @@ type websocketSessionSetup struct {
 	lifecycle lifecycleSetup
 }
 
-func dialSessionWithHeaders(ctx context.Context, wsURL string, settings config.RuntimeSettings, setup *websocketSessionSetup) (websocketDialResult, error) {
+func dialSessionWithHeaders(ctx context.Context, wsURL string, settings RuntimeSettings, setup *websocketSessionSetup) (websocketDialResult, error) {
 	conn, resp, stopCancellation, err := dialWebSocketContext(ctx, wsURL, setup.headers)
 	defer stopCancellation()
-	if resp != nil && resp.Body != nil {
-		if refusal := upgradeRefusal(resp, wsURL); refusal != nil {
-			err = refusal
-		}
-		_ = resp.Body.Close()
-	}
+	err = closeUpgradeResponse(resp, wsURL, err)
 	result := websocketDialResult{response: resp}
 	if err != nil {
 		return result, err
 	}
-	var group *parallelSession
-	if setup.source != nil && resp != nil && parallelNegotiated(setup.headers, resp.Header) {
-		group = newParallelSession(setup.source, setup.lifecycle.handler)
-		group.moveEnabled = setup.headers.Get(moveHeader) == moveFeature && resp.Header.Get(moveHeader) == moveFeature
-		group.drainEnabled = setup.headers.Get(drainHeader) == drainFeature && resp.Header.Get(drainHeader) == drainFeature
-		setup.lifecycle.offer = group.offer
-	}
+	group := negotiateParallelSession(setup, resp)
 	resources, err := initializeSession(conn, settings, setup.lifecycle)
-	if group != nil {
-		if err != nil {
-			group.cancel()
-		} else {
-			group.bind(resources)
-			resources = &sessionResources{sess: group}
-		}
-	}
+	resources = attachParallelSession(group, resources, err)
 	stopCancellation()
 	if err == nil && ctx.Err() != nil {
 		resources.close()
@@ -182,6 +163,40 @@ func dialSessionWithHeaders(ctx context.Context, wsURL string, settings config.R
 	}
 	result.resources = resources
 	return result, err
+}
+
+func closeUpgradeResponse(resp *http.Response, wsURL string, err error) error {
+	if resp == nil || resp.Body == nil {
+		return err
+	}
+	if refusal := upgradeRefusal(resp, wsURL); refusal != nil {
+		err = refusal
+	}
+	_ = resp.Body.Close()
+	return err
+}
+
+func negotiateParallelSession(setup *websocketSessionSetup, resp *http.Response) *parallelSession {
+	if setup.source == nil || resp == nil || !parallelNegotiated(setup.headers, resp.Header) {
+		return nil
+	}
+	group := newParallelSession(setup.source, setup.lifecycle.handler)
+	group.moveEnabled = setup.headers.Get(moveHeader) == moveFeature && resp.Header.Get(moveHeader) == moveFeature
+	group.drainEnabled = setup.headers.Get(drainHeader) == drainFeature && resp.Header.Get(drainHeader) == drainFeature
+	setup.lifecycle.offer = group.offer
+	return group
+}
+
+func attachParallelSession(group *parallelSession, resources *sessionResources, err error) *sessionResources {
+	if group == nil {
+		return resources
+	}
+	if err != nil {
+		group.cancel()
+		return resources
+	}
+	group.bind(resources)
+	return &sessionResources{sess: group}
 }
 
 func upgradeRefusal(resp *http.Response, wsURL string) error {
@@ -208,7 +223,7 @@ func configureWSReadKeepalive(conn wsKeepaliveConn) {
 	})
 }
 
-func setupWSSmuxSession(conn *websocket.Conn, settings config.RuntimeSettings) (*smux.Session, error) {
+func setupWSSmuxSession(conn *websocket.Conn, settings RuntimeSettings) (*smux.Session, error) {
 	configureWSReadKeepalive(conn)
 
 	cfg := smux.DefaultConfig()

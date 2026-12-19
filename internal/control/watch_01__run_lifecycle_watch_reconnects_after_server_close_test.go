@@ -15,8 +15,6 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/fortunnels/client/internal/config"
 )
 
 func TestLifecyclePoll_Watch_ReconnectsAfterServerClose(t *testing.T) {
@@ -41,7 +39,7 @@ func TestLifecyclePoll_Watch_ReconnectsAfterServerClose(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		poll := LifecyclePoll{Client: server.Client(), ServerURL: server.URL, ID: "t1"}
-		poll.Watch(ctx, config.RuntimeSettings{PingInterval: time.Hour, PingTimeout: time.Second}, func(err error) { terminal <- err })
+		poll.Watch(ctx, WatchSettings{PingInterval: time.Hour, PingTimeout: time.Second}, func(err error) { terminal <- err })
 		close(done)
 	}()
 	select {
@@ -92,7 +90,7 @@ func TestLifecyclePoll_Watch_StopsOnContextCancel(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				poll := LifecyclePoll{Client: server.Client(), ServerURL: server.URL, ID: "t1"}
-				poll.Watch(ctx, config.RuntimeSettings{PingInterval: time.Hour, PingTimeout: time.Second}, func(error) { terminal.Store(true) })
+				poll.Watch(ctx, WatchSettings{PingInterval: time.Hour, PingTimeout: time.Second}, func(error) { terminal.Store(true) })
 				close(done)
 			}()
 			select {

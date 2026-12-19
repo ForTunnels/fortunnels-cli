@@ -16,7 +16,7 @@ import (
 	"github.com/fortunnels/client/internal/config"
 	ctrl "github.com/fortunnels/client/internal/control"
 	dp "github.com/fortunnels/client/internal/dataplane"
-	"github.com/fortunnels/client/internal/support"
+	term "github.com/fortunnels/client/internal/terminal"
 )
 
 var (
@@ -25,16 +25,16 @@ var (
 )
 
 func runInboxAttachment(cfg *config.Config) error {
-	httpClient, bearer, csrf, err := auth.SetupAuthentication(cfg)
+	session, err := auth.SetupAuthentication(authOptionsForCLI(cfg))
 	if err != nil {
 		return fmt.Errorf("authentication failed: %w", err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	client := ctrl.NewInboxAttachmentClient(cfg.ServerURL, httpClient, bearer, csrf)
+	client := ctrl.NewInboxAttachmentClient(cfg.ServerURL, session.Client, session.Bearer, session.CSRF)
 	client.ClientVersion = version
 	client.Notices = ctrl.NewClientNotices(cfg.ServerURL, version)
-	watch := &tunnelWatch{cfg: cfg, id: cfg.TunnelID, client: httpClient, bearer: bearer}
+	watch := &tunnelWatch{cfg: cfg, id: cfg.TunnelID, client: session.Client, bearer: session.Bearer}
 	return serveInboxAttachment(ctx, client, watch, ctrl.StdOutput{})
 }
 
@@ -69,7 +69,7 @@ func serveInboxAttachment(ctx context.Context, client *ctrl.InboxAttachmentClien
 	cfg := *watch.cfg
 	attachment := inboxAttachment{attach: client.Attach, selection: cfg.TunnelSelection}
 	incoming := incomingTunnel(&cfg, &ctrl.TunnelResponse{ID: watch.id}, "")
-	manager := dp.NewInboxAttachmentManager(incoming, cfg.RuntimeSettings(), attachment.grant)
+	manager := dp.NewInboxAttachmentManager(incoming, dataPlaneSettings(&cfg), attachment.grant)
 	defer manager.Close()
 	manager.SetLifecycleHandler(tunnelLifecycleSignal(terminal, cfg.ServerURL))
 	if _, err := manager.EnsureSessionContext(serveCtx); err != nil {
@@ -82,8 +82,8 @@ func serveInboxAttachment(ctx context.Context, client *ctrl.InboxAttachmentClien
 		return err
 	}
 	out.Printf("%sWebhook inbox attached successfully!\n%sPublic URL: %s\n%sTunnel ID: %s\n",
-		support.TerminalEmoji("✅ "), support.TerminalEmoji("🔗 "), support.SanitizeTerminalText(attachment.publicURL),
-		support.TerminalEmoji("🆔 "), watch.id)
+		term.Emoji("✅ "), term.Emoji("🔗 "), term.SanitizeText(attachment.publicURL),
+		term.Emoji("🆔 "), watch.id)
 	cfg.Protocol, cfg.TargetAddr = attachment.protocol, attachment.target
 	incoming.Manager, incoming.Target = manager, cfg.TargetAddr
 	watchTunnel(serveCtx, terminal, watch, client.Notices)

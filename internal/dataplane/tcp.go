@@ -18,8 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/fortunnels/client/internal/config"
-	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/internal/terminal"
+	"github.com/fortunnels/client/internal/tunnelerr"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
@@ -59,7 +59,7 @@ func newBackendStateReporter(protocol string, output io.Writer) BackendStateRepo
 				fmt.Fprintf(
 					output,
 					"%sBackend unreachable for %s (%s) — tunnel remains active; %s. Start the backend on this target.%s\n",
-					support.TerminalEmoji("⚠️  "),
+					terminal.Emoji("⚠️  "),
 					dst,
 					backendProtocolLabel(protocol),
 					backendRetryGuidance(protocol),
@@ -69,7 +69,7 @@ func newBackendStateReporter(protocol string, output io.Writer) BackendStateRepo
 			state[dst] = true
 		} else {
 			if wasDown {
-				fmt.Fprintf(output, "%sBackend reachable for %s (%s); forwarding new traffic.\n", support.TerminalEmoji("✅ "), dst, backendProtocolLabel(protocol))
+				fmt.Fprintf(output, "%sBackend reachable for %s (%s); forwarding new traffic.\n", terminal.Emoji("✅ "), dst, backendProtocolLabel(protocol))
 			}
 			state[dst] = false
 		}
@@ -114,7 +114,7 @@ type IncomingTunnel struct {
 	ServerURL string
 	TunnelID  string
 	AuthToken string // data-plane auth token
-	Backoff   config.ReconnectBackoff
+	Backoff   ReconnectBackoff
 	// Target is the configured local backend; streams may only name this
 	// exact host:port, or AllowedPorts on the same host.
 	Target string
@@ -122,7 +122,7 @@ type IncomingTunnel struct {
 	// (--allow-ports).
 	AllowedPorts []int
 	// Encryption is the PSK layer applied to the payload of incoming streams.
-	Encryption config.EncryptionSettings
+	Encryption EncryptionSettings
 	// Manager is the established session for an attached inbox, when present.
 	Manager *Manager
 }
@@ -130,7 +130,7 @@ type IncomingTunnel struct {
 func StartDataPlaneServeIncomingContext(
 	ctx context.Context,
 	tunnel *IncomingTunnel,
-	runtime config.RuntimeSettings,
+	runtime RuntimeSettings,
 	reporter BackendStateReporter,
 	onLifecycle func(protocolv1.LifecycleEventPayload),
 ) error {
@@ -142,7 +142,7 @@ type incomingStreamHandler func(io.ReadWriteCloser, *incomingPolicy) error
 func startIncomingDataPlaneContext(
 	ctx context.Context,
 	tunnel *IncomingTunnel,
-	runtime config.RuntimeSettings,
+	runtime RuntimeSettings,
 	reporter BackendStateReporter,
 	onLifecycle func(protocolv1.LifecycleEventPayload),
 	handleStream incomingStreamHandler,
@@ -168,7 +168,7 @@ func startIncomingDataPlaneContext(
 	}
 	limiter := newStreamLimiter(maxIncomingStreams)
 	serve := func(s io.ReadWriteCloser) {
-		if err := handleStream(s, policy); err != nil && !support.IsBenignCopyError(err) {
+		if err := handleStream(s, policy); err != nil && !tunnelerr.IsBenignCopyError(err) {
 			log.Printf("%s: %v", errorLabel, err)
 		}
 	}
@@ -263,9 +263,11 @@ func (l incomingStreamLoop) run(ctx context.Context) error {
 
 // newIncomingDataPlaneManager builds the session manager for the expose-local
 // HTTP, TCP and UDP modes from the configured --backoff-initial/--backoff-max.
-func newIncomingDataPlaneManager(tunnel *IncomingTunnel, runtime config.RuntimeSettings) *Manager {
-	mgr := NewManager(tunnel.ServerURL, tunnel.TunnelID, tunnel.AuthToken, tunnel.Backoff.Initial, tunnel.Backoff.Max, runtime)
-	return mgr
+func newIncomingDataPlaneManager(tunnel *IncomingTunnel, runtime RuntimeSettings) *Manager {
+	return NewManager(&ManagerConfig{
+		ServerURL: tunnel.ServerURL, TunnelID: tunnel.TunnelID, DPAuthToken: tunnel.AuthToken,
+		Backoff: tunnel.Backoff, Settings: runtime,
+	})
 }
 
 // writeSetupError reports a failed setup to the server, which classifies the
@@ -391,12 +393,12 @@ func bridgeStreamAndBackend(stream io.ReadWriteCloser, streamReader io.Reader, b
 	}
 	second := (<-errCh).err
 	if first != nil {
-		if second != nil && !support.IsBenignCopyError(second) {
+		if second != nil && !tunnelerr.IsBenignCopyError(second) {
 			log.Printf("bridgeStreamAndBackend secondary error: %v", second)
 		}
 		return first
 	}
-	if second != nil && !support.IsBenignCopyError(second) {
+	if second != nil && !tunnelerr.IsBenignCopyError(second) {
 		log.Printf("bridgeStreamAndBackend secondary error: %v", second)
 	}
 	return second
@@ -429,7 +431,7 @@ func (r *idleDeadlineReader) Read(p []byte) (int, error) {
 }
 
 func isBenignBridgeCopyError(err error) bool {
-	return support.IsBenignCopyError(err) || os.IsTimeout(err)
+	return tunnelerr.IsBenignCopyError(err) || os.IsTimeout(err)
 }
 
 func closeWriteIfPossible(c net.Conn) {

@@ -129,7 +129,7 @@ func TestHandoffParallelSessionPreservesOldStream(t *testing.T) {
 	server := &handoffServer{t: t, grant: base64.RawURLEncoding.EncodeToString(make([]byte, 32)), connected: make(chan handoffPeer, 2)}
 	ws := httptest.NewServer(server)
 	t.Cleanup(ws.Close)
-	m := NewManager(ws.URL, "original", "dp-secret", time.Millisecond, time.Second, managerTestSettings())
+	m := newManagerForTest(ws.URL, "original", "dp-secret", time.Millisecond, time.Second, managerTestSettings())
 	m.SetLifecycleHandler(func(protocolv1.LifecycleEventPayload) { t.Error("unexpected terminal event") })
 	t.Cleanup(m.Close)
 	client, err := m.EnsureSessionContext(t.Context())
@@ -157,7 +157,7 @@ func TestHandoffFailedDestinationPreservesOriginal(t *testing.T) {
 	server.reject.Store(true)
 	ws := httptest.NewServer(server)
 	t.Cleanup(ws.Close)
-	m := NewManager(ws.URL, "original", "dp-secret", time.Millisecond, time.Second, managerTestSettings())
+	m := newManagerForTest(ws.URL, "original", "dp-secret", time.Millisecond, time.Second, managerTestSettings())
 	m.SetLifecycleHandler(func(protocolv1.LifecycleEventPayload) { t.Error("unexpected terminal event") })
 	t.Cleanup(m.Close)
 	client, err := m.EnsureSessionContext(t.Context())
@@ -212,7 +212,7 @@ func TestGatewayMoveRetryAndRepeat(t *testing.T) {
 	server := &handoffServer{t: t, grant: base64.RawURLEncoding.EncodeToString(make([]byte, 32)), connected: make(chan handoffPeer, 2), move: make(chan chan bool)}
 	ws := httptest.NewServer(server)
 	t.Cleanup(ws.Close)
-	m := NewManager(ws.URL, "original", "dp-secret", time.Millisecond, time.Second, managerTestSettings())
+	m := newManagerForTest(ws.URL, "original", "dp-secret", time.Millisecond, time.Second, managerTestSettings())
 	m.SetLifecycleHandler(func(protocolv1.LifecycleEventPayload) { t.Error("unexpected terminal event") })
 	t.Cleanup(m.Close)
 	client, err := m.EnsureSessionContext(t.Context())
@@ -255,7 +255,7 @@ func TestGatewayBusyMovePreservesEachPhysicalStream(t *testing.T) {
 	server := &handoffServer{t: t, grant: base64.RawURLEncoding.EncodeToString(make([]byte, 32)), connected: make(chan handoffPeer, 2), move: make(chan chan bool), busy: true}
 	ws := httptest.NewServer(server)
 	t.Cleanup(ws.Close)
-	m := NewManager(ws.URL, "original", "dp-secret", time.Millisecond, time.Second, managerTestSettings())
+	m := newManagerForTest(ws.URL, "original", "dp-secret", time.Millisecond, time.Second, managerTestSettings())
 	m.SetLifecycleHandler(func(protocolv1.LifecycleEventPayload) { t.Error("unexpected terminal event") })
 	t.Cleanup(m.Close)
 	client, err := m.EnsureSessionContext(t.Context())

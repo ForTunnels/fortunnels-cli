@@ -19,7 +19,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xtaci/smux"
 
-	"github.com/fortunnels/client/internal/config"
 	"github.com/fortunnels/client/shared/wsconn"
 )
 
@@ -106,7 +105,7 @@ func TestReverseUDPReconnectsAndForwardsAfterStreamInterruption(t *testing.T) {
 	}))
 	defer server.Close()
 
-	runtime := config.RuntimeSettings{
+	runtime := RuntimeSettings{
 		PingInterval:          30 * time.Second,
 		PingTimeout:           5 * time.Second,
 		SmuxKeepAliveInterval: 30 * time.Second,
@@ -115,7 +114,7 @@ func TestReverseUDPReconnectsAndForwardsAfterStreamInterruption(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	strategy := NewStrategy(
 		"ws", server.URL, "qa-reverse-udp", "qa-auth", backendAddr, listenAddr,
-		runtime, config.EncryptionSettings{}, 10*time.Millisecond, 20*time.Millisecond,
+		runtime, EncryptionSettings{}, 10*time.Millisecond, 20*time.Millisecond,
 	)
 	done := make(chan error, 1)
 	go func() { done <- strategy.RunContext(ctx) }()

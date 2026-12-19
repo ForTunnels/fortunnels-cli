@@ -10,7 +10,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/fortunnels/client/internal/config"
 	sec "github.com/fortunnels/client/internal/security"
 )
 
@@ -52,7 +51,7 @@ func TestSafeClose(t *testing.T) {
 func TestWrapClientStream(t *testing.T) {
 	t.Run("no encryption", func(t *testing.T) {
 		stream := &mockReadWriteCloser{}
-		enc := config.EncryptionSettings{
+		enc := EncryptionSettings{
 			Enabled: false,
 		}
 
@@ -65,7 +64,7 @@ func TestWrapClientStream(t *testing.T) {
 
 	t.Run("with encryption", func(t *testing.T) {
 		stream := &mockReadWriteCloser{}
-		enc := config.EncryptionSettings{
+		enc := EncryptionSettings{
 			Enabled: true,
 			PSK:     "test-secret-key",
 		}
@@ -85,7 +84,7 @@ func TestWrapClientStream(t *testing.T) {
 
 	t.Run("encryption with empty PSK", func(t *testing.T) {
 		stream := &mockReadWriteCloser{}
-		enc := config.EncryptionSettings{
+		enc := EncryptionSettings{
 			Enabled: true,
 			PSK:     "",
 		}

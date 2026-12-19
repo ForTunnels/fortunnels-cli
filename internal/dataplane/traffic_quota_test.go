@@ -14,7 +14,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/fortunnels/client/internal/config"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
@@ -78,7 +77,7 @@ func TestTrafficQuota_TransportCancellationStopsReconnectDial(t *testing.T) {
 		server.Close()
 	}()
 
-	mgr := NewManager(server.URL, "tunnel-1", "signed-token", time.Second, time.Second, config.RuntimeSettings{})
+	mgr := newManagerForTest(server.URL, "tunnel-1", "signed-token", time.Second, time.Second, RuntimeSettings{})
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {

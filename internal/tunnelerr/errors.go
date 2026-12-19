@@ -1,25 +1,27 @@
 // SPDX-License-Identifier: PROPRIETARY
 // Copyright (c) 2026 ForTunnels
 
-package support
+// Package tunnelerr classifies network failures and formats tunnel creation
+// errors for the CLI.
+package tunnelerr
 
 import (
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
-	"os"
-	"runtime"
 	"strings"
-	"syscall"
-	"unicode"
 
 	"github.com/fortunnels/client/internal/serverorigin"
+	"github.com/fortunnels/client/internal/terminal"
 )
 
 var (
-	errServerUnreachable     = errors.New(TerminalEmoji("❌ ") + "Unable to connect to server")
+	errServerUnreachable     = errors.New(terminal.Emoji("❌ ") + "Unable to connect to server")
 	errUnknownTunnelCreation = errors.New("unknown error")
+	errAccountRequired       = errors.New("tunnels require a signed-in account. A Free account is sufficient. " +
+		"Sign in with -login and -pass-stdin, then run this command again. " +
+		"Anonymous mode is available for HTTP/HTTPS only")
 )
 
 // HandleTunnelCreationError formats a user-friendly error for tunnel creation failures.
@@ -33,9 +35,9 @@ func HandleTunnelCreationError(err error, serverURL string, tunnelContext ...str
 		return fmt.Errorf("%w: %s\n   Make sure the server is running", errServerUnreachable, serverURL)
 	}
 	if err != nil {
-		return fmt.Errorf("%sFailed to create tunnel: %w", TerminalEmoji("❌ "), err)
+		return fmt.Errorf("%sFailed to create tunnel: %w", terminal.Emoji("❌ "), err)
 	}
-	return fmt.Errorf("%sFailed to create tunnel: %w", TerminalEmoji("❌ "), errUnknownTunnelCreation)
+	return fmt.Errorf("%sFailed to create tunnel: %w", terminal.Emoji("❌ "), errUnknownTunnelCreation)
 }
 
 // ServerGuidance reads a structured hint without parsing human-facing messages.
@@ -79,12 +81,10 @@ func accountRequiredTunnelError(protocol, target, serverURL string) error {
 		originFlag = ` --server="` + origin + `"`
 	}
 	return fmt.Errorf(
-		"%s tunnels require a signed-in account. A Free account is sufficient. "+
-			"Sign in with -login and -pass-stdin, then run this command again. "+
-			"Anonymous mode is available for HTTP/HTTPS only.\n"+
+		"%s %w.\n"+
 			"   Example: fortunnels %s %s -login YOUR_LOGIN -pass-stdin%s\n"+
 			"   Sign in or register: %s",
-		label, canonical, port, originFlag, loginURL,
+		label, errAccountRequired, canonical, port, originFlag, loginURL,
 	)
 }
 
@@ -118,7 +118,7 @@ func tunnelTargetPort(target string) string {
 }
 
 func configuredLoginURL(serverURL string) string {
-	safe := SanitizeTerminalText(serverURL)
+	safe := terminal.SanitizeText(serverURL)
 	u, err := url.Parse(safe)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return safe
@@ -127,61 +127,4 @@ func configuredLoginURL(serverURL string) string {
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()
-}
-
-// TerminalEmoji returns a decorative emoji and its spacing on supported platforms.
-func TerminalEmoji(prefix string) string {
-	if runtime.GOOS == "windows" {
-		return ""
-	}
-	return prefix
-}
-
-// SanitizeTerminalText drops control characters (newlines, escape sequences,
-// C1 controls) and bidirectional formatting marks from a server-derived string
-// before it is printed, so a server cannot forge CLI output lines, move the
-// cursor or visually reorder text.
-func SanitizeTerminalText(value string) string {
-	const maxRunes = 512
-	remaining := maxRunes
-	return strings.Map(func(r rune) rune {
-		if remaining == 0 || unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == '\u2028' || r == '\u2029' {
-			return -1
-		}
-		remaining--
-		return r
-	}, value)
-}
-
-// isConnRefused returns true if error indicates connection refused
-func IsConnRefused(err error) bool {
-	if err == nil {
-		return false
-	}
-	var uerr *url.Error
-	if errors.As(err, &uerr) {
-		if IsConnRefused(uerr.Err) {
-			return true
-		}
-	}
-	var op *net.OpError
-	if errors.As(err, &op) {
-		var se *os.SyscallError
-		if errors.As(op.Err, &se) {
-			return errors.Is(se.Err, syscall.ECONNREFUSED)
-		}
-	}
-	return strings.Contains(strings.ToLower(err.Error()), "connection refused")
-}
-
-// isDialTimeout returns true if error indicates dial timeout
-func IsDialTimeout(err error) bool {
-	if err == nil {
-		return false
-	}
-	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
-		return true
-	}
-	return strings.Contains(strings.ToLower(err.Error()), "timeout")
 }

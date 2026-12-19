@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/internal/terminal"
 )
 
 type secretFlagSet struct {
@@ -121,7 +121,7 @@ func applySecretSource(source *secretSource) error {
 		return nil
 	}
 	if source.file != nil && *source.file != "" {
-		secret, err := support.ReadSecretFile(*source.file)
+		secret, err := terminal.ReadSecretFile(*source.file)
 		if err != nil {
 			return err
 		}
@@ -129,14 +129,14 @@ func applySecretSource(source *secretSource) error {
 		return nil
 	}
 	if source.fromStdin != nil && *source.fromStdin {
-		secret, err := support.ReadSecretStdin(source.label)
+		secret, err := terminal.ReadSecretStdin(source.label)
 		if err != nil {
 			return err
 		}
 		*source.value = secret
 		return nil
 	}
-	*source.value = support.GetEnvTrimmed(source.envVar)
+	*source.value = getEnvTrimmed(source.envVar)
 	source.ambient = *source.value != ""
 	return nil
 }

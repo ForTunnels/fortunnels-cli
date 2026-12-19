@@ -14,7 +14,8 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/fortunnels/client/internal/config"
+	"github.com/fortunnels/client/internal/serverorigin"
+	"github.com/fortunnels/client/internal/targetaddr"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
@@ -92,7 +93,7 @@ func (c *InboxAttachmentClient) Attach(ctx context.Context, id string) (*InboxAt
 }
 
 func (c *InboxAttachmentClient) origin() (*url.URL, error) {
-	if config.ValidateServerURL(c.serverURL) != nil {
+	if serverorigin.ValidateHTTPURL(c.serverURL) != nil {
 		return nil, errAttachServer
 	}
 	server, err := url.Parse(c.serverURL)
@@ -128,8 +129,17 @@ func decodeInboxAttachment(reader io.Reader, id string, headers http.Header) (*I
 func validInboxGrant(id string, grant *protocolv1.TunnelAttachmentResponse) bool {
 	tun := &grant.Tunnel
 	return tun.ID == id && tun.Kind == "webhook" && tun.UserID > 0 && !tun.IsGuest &&
-		strings.TrimSpace(tun.PublicURL) != "" && config.ValidateSavedInboxTarget(tun.Protocol, tun.TargetAddr) == nil &&
+		strings.TrimSpace(tun.PublicURL) != "" && validSavedInboxTarget(tun.Protocol, tun.TargetAddr) &&
 		validGrantHeader(grant.DPAuth) && validGrantHeader(grant.AttachmentTicket)
+}
+
+func validSavedInboxTarget(protocol, target string) bool {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case schemeHTTP, schemeHTTPS:
+		return targetaddr.Validate(target) == nil
+	default:
+		return false
+	}
 }
 
 func validGrantHeader(value string) bool {

@@ -23,7 +23,7 @@ func TestIncomingTunnelCarriesTargetAndEncryption(t *testing.T) {
 	got := incomingTunnel(cfg, &ctrl.TunnelResponse{ID: "t1"}, "")
 
 	require.Equal(t, "localhost:3000", got.Target)
-	require.Equal(t, config.EncryptionSettings{Enabled: true, PSK: "k"}, got.Encryption)
+	require.Equal(t, dp.EncryptionSettings{Enabled: true, PSK: "k"}, got.Encryption)
 }
 
 func TestIncomingTunnelCarriesConfiguredBackoff(t *testing.T) {
@@ -35,6 +35,6 @@ func TestIncomingTunnelCarriesConfiguredBackoff(t *testing.T) {
 		ServerURL: "https://example.test",
 		TunnelID:  "t1",
 		AuthToken: "dp-token",
-		Backoff:   config.ReconnectBackoff{Initial: 3 * time.Second, Max: 45 * time.Second},
+		Backoff:   dp.ReconnectBackoff{Initial: 3 * time.Second, Max: 45 * time.Second},
 	}, got)
 }

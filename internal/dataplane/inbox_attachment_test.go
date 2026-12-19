@@ -21,7 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xtaci/smux"
 
-	"github.com/fortunnels/client/internal/config"
 	sec "github.com/fortunnels/client/internal/security"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 	"github.com/fortunnels/client/shared/wsconn"
@@ -148,7 +147,7 @@ func TestRecovery_KeepsStreamEncryptionAndDestinationPolicy(t *testing.T) {
 	})
 	tunnel := &IncomingTunnel{
 		ServerURL: server.URL, TunnelID: inboxTestID, Target: net.JoinHostPort(host, "9"),
-		AllowedPorts: []int{gatewayPort}, Encryption: config.EncryptionSettings{Enabled: true, PSK: inboxTestPSK},
+		AllowedPorts: []int{gatewayPort}, Encryption: EncryptionSettings{Enabled: true, PSK: inboxTestPSK},
 	}
 	tunnel.Manager = NewInboxAttachmentManager(tunnel, managerTestSettings(), inboxTestGrant)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -218,7 +217,7 @@ func newInboxManagerFixture(t *testing.T, serverURL string, encrypt bool) *Manag
 	t.Helper()
 	tunnel := &IncomingTunnel{
 		ServerURL: serverURL, TunnelID: inboxTestID,
-		Encryption: config.EncryptionSettings{Enabled: encrypt, PSK: inboxTestPSK},
+		Encryption: EncryptionSettings{Enabled: encrypt, PSK: inboxTestPSK},
 	}
 	mgr := NewInboxAttachmentManager(tunnel, managerTestSettings(), inboxTestGrant)
 	t.Cleanup(mgr.Close)

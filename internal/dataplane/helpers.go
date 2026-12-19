@@ -14,12 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fortunnels/client/internal/config"
 	sec "github.com/fortunnels/client/internal/security"
 )
 
 const (
-	wsReadTimeout       = 2*config.MaxPingInterval + 15*time.Second
+	wsReadTimeout       = 2*maxPingInterval + 15*time.Second
 	udpMaxPacketSize    = 65535
 	udpDatagramMaxSize  = 65507
 	headerDataPlaneAuth = "X-Fortunnels-DP-Auth"

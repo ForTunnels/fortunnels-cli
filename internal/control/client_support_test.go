@@ -20,7 +20,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/fortunnels/client/internal/config"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
@@ -153,7 +152,7 @@ func TestSupportRefusalAcrossControlRequests(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	terminal := NewTerminalCoordinator(nil, cancel)
-	poll.Watch(ctx, config.RuntimeSettings{}, terminal.Signal)
+	poll.Watch(ctx, WatchSettings{}, terminal.Signal)
 	require.True(t, protocolv1.IsClientRefusal(terminal.ExitError()))
 	require.False(t, IsReportedTerminalError(terminal.ExitError()))
 }

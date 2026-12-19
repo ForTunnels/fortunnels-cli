@@ -20,7 +20,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/internal/lifecycle"
+	"github.com/fortunnels/client/internal/terminal"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
@@ -76,7 +77,7 @@ func tunnelCreationBody(localAddr, protocol, userID string) *protocolv1.TunnelCr
 		Protocol:   protocol,
 		UserID:     userID,
 	}
-	if strings.EqualFold(protocol, "https") {
+	if strings.EqualFold(protocol, schemeHTTPS) {
 		// Auto-configure localhost HTTPS targets for local dev (self-signed cert, SNI).
 		if h, _, err := net.SplitHostPort(localAddr); err == nil {
 			if isLoopbackTargetHost(h) {
@@ -149,7 +150,7 @@ func createTunnelRequest(ctx context.Context, input *CreateRequest) (*CreatedTun
 	}
 
 	input.Notices.observe(result.ClientSupport)
-	result.Guidance = support.ServerText(result.RawGuidance)
+	result.Guidance = lifecycle.ServerText(result.RawGuidance)
 	return &result.CreatedTunnel, nil
 }
 
@@ -165,13 +166,13 @@ func decodeTunnelCreateError(status int, body []byte) error {
 		}
 		return &TunnelCreateError{
 			Status:   status,
-			Code:     support.SanitizeTerminalText(apiErr.Code),
-			Message:  truncateErrorBody(support.SanitizeTerminalText(message)),
-			Quota:    support.SanitizeTerminalText(apiErr.Quota),
-			Guidance: support.ServerText(apiErr.RawGuidance),
+			Code:     terminal.SanitizeText(apiErr.Code),
+			Message:  truncateErrorBody(terminal.SanitizeText(message)),
+			Quota:    terminal.SanitizeText(apiErr.Quota),
+			Guidance: lifecycle.ServerText(apiErr.RawGuidance),
 		}
 	}
-	return &TunnelCreateError{Status: status, Message: truncateErrorBody(support.SanitizeTerminalText(strings.TrimSpace(string(body))))}
+	return &TunnelCreateError{Status: status, Message: truncateErrorBody(terminal.SanitizeText(strings.TrimSpace(string(body))))}
 }
 
 const maxTunnelErrorBodyRunes = 200
@@ -236,19 +237,19 @@ func (a requestAuth) deleteTunnel(ctx context.Context, serverURL, tunnelID strin
 	if tunnelID == "" {
 		return
 	}
-	displayID := support.SanitizeTerminalText(tunnelID)
+	displayID := terminal.SanitizeText(tunnelID)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	params := url.Values{}
 	params.Set("id", tunnelID)
 	req, err := http.NewRequestWithContext(ctx, "DELETE", serverURL+"/api/tunnels?"+params.Encode(), http.NoBody)
 	if err != nil {
-		out.Printf("[ERROR] cleanup failed tunnelID=%s: %s", displayID, support.SanitizeTerminalText(err.Error()))
+		out.Printf("[ERROR] cleanup failed tunnelID=%s: %s", displayID, terminal.SanitizeText(err.Error()))
 		return
 	}
 	resp, err := a.do(req)
 	if err != nil {
-		out.Printf("[ERROR] cleanup failed tunnelID=%s: %s", displayID, support.SanitizeTerminalText(err.Error()))
+		out.Printf("[ERROR] cleanup failed tunnelID=%s: %s", displayID, terminal.SanitizeText(err.Error()))
 		return
 	}
 	defer resp.Body.Close()
@@ -268,22 +269,22 @@ func PrintCreatedTunnel(out Output, serverURL string, created *CreatedTunnel) {
 	if out == nil {
 		out = StdOutput{}
 	}
-	out.Printf("%sTunnel created successfully!\n", support.TerminalEmoji("✅ "))
-	out.Printf("%sPublic URL: %s\n", support.TerminalEmoji("🔗 "), support.SanitizeTerminalText(rewriteIngressPublicURL(serverURL, tunnel.PublicURL)))
-	out.Printf("%sTunnel ID: %s\n", support.TerminalEmoji("🆔 "), support.SanitizeTerminalText(tunnel.ID))
-	out.Printf("%sStatus: %s\n", support.TerminalEmoji("📊 "), support.SanitizeTerminalText(tunnel.Status))
+	out.Printf("%sTunnel created successfully!\n", terminal.Emoji("✅ "))
+	out.Printf("%sPublic URL: %s\n", terminal.Emoji("🔗 "), terminal.SanitizeText(rewriteIngressPublicURL(serverURL, tunnel.PublicURL)))
+	out.Printf("%sTunnel ID: %s\n", terminal.Emoji("🆔 "), terminal.SanitizeText(tunnel.ID))
+	out.Printf("%sStatus: %s\n", terminal.Emoji("📊 "), terminal.SanitizeText(tunnel.Status))
 	if tunnel.IsGuest {
 		if created.Guidance != "" {
-			out.Printf("%s%s\n", support.TerminalEmoji("ℹ️ "), created.Guidance)
+			out.Printf("%s%s\n", terminal.Emoji("ℹ️ "), created.Guidance)
 			return
 		}
 		out.Printf(
-			"%sГостевой туннель: срок жизни до %s%s.\n", support.TerminalEmoji("ℹ️ "),
+			"%sГостевой туннель: срок жизни до %s%s.\n", terminal.Emoji("ℹ️ "),
 			tunnel.ExpiresAt.Local().Format("2006-01-02 15:04:05"),
 			guestTrafficLimitSuffix(tunnel.TrafficLimitBytes),
 		)
 		if signupURL := guestSignupHint(serverURL); signupURL != "" {
-			out.Printf("%sБесплатный аккаунт: дашборд, инспектор запросов, TCP/UDP-туннели и CLI-токен — %s\n", support.TerminalEmoji("💡 "), signupURL)
+			out.Printf("%sБесплатный аккаунт: дашборд, инспектор запросов, TCP/UDP-туннели и CLI-токен — %s\n", terminal.Emoji("💡 "), signupURL)
 		}
 	}
 }
@@ -292,7 +293,7 @@ func PrintCreatedTunnel(out Output, serverURL string, created *CreatedTunnel) {
 // It returns an empty string when the server URL lacks a usable HTTP(S) origin.
 func guestSignupHint(serverURL string) string {
 	server, err := url.Parse(serverURL)
-	if err != nil || server.Host == "" || (server.Scheme != "http" && server.Scheme != "https") {
+	if err != nil || server.Host == "" || (server.Scheme != schemeHTTP && server.Scheme != schemeHTTPS) {
 		return ""
 	}
 	signup := url.URL{Scheme: server.Scheme, Host: server.Host, Path: "/", RawQuery: "register=1"}
@@ -336,5 +337,5 @@ func WarnGuestTunnelWithLogin(loginUsed bool, tunnel *TunnelResponse) {
 	if !loginUsed || tunnel == nil || !tunnel.IsGuest {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "%sTunnel created as guest; login credentials were not applied. Check fortunnels.yml authtoken or server auth.\n", support.TerminalEmoji("⚠️  "))
+	fmt.Fprintf(os.Stderr, "%sTunnel created as guest; login credentials were not applied. Check fortunnels.yml authtoken or server auth.\n", terminal.Emoji("⚠️  "))
 }

@@ -6,17 +6,13 @@ package config
 import (
 	"errors"
 	"fmt"
-	"net"
-	"net/netip"
-	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/fortunnels/client/internal/serverorigin"
-	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/internal/targetaddr"
+	"github.com/fortunnels/client/internal/terminal"
 )
 
 // MaxPingInterval bounds the WebSocket ping interval before its read deadline expires.
@@ -143,42 +139,14 @@ func validateProtocolFlag(protocol string) error {
 	}
 }
 
-var (
-	errInvalidServerURL  = errors.New("invalid configured server URL")
-	errServerURLScheme   = errors.New("use http:// or https://")
-	errInsecureServerURL = errors.New("insecure HTTP configured server URL is only allowed for local development")
-)
-
 // ValidateServerURL requires an HTTP or HTTPS URL with a host.
 func ValidateServerURL(serverURL string) error {
-	_, err := parseServerURL(serverURL)
-	return err
+	return serverorigin.ValidateHTTPURL(serverURL)
 }
 
 // ValidateHTTPSOrLocalHTTPURL validates legacy endpoints that require TLS for remote hosts.
 func ValidateHTTPSOrLocalHTTPURL(serverURL string) error {
-	u, err := parseServerURL(serverURL)
-	if err != nil {
-		return err
-	}
-	if u.Scheme == "http" && !serverorigin.IsLocalHost(u.Hostname()) {
-		return errInsecureServerURL
-	}
-	return nil
-}
-
-func parseServerURL(serverURL string) (*url.URL, error) {
-	u, err := url.Parse(serverURL)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return nil, errInvalidServerURL
-	}
-
-	switch u.Scheme {
-	case "https", "http":
-		return u, nil
-	default:
-		return nil, fmt.Errorf("unsupported configured server URL scheme %q; %w", u.Scheme, errServerURLScheme)
-	}
+	return serverorigin.ValidateHTTPSOrLocalHTTPURL(serverURL)
 }
 
 func validateTargetAddressIfNeeded(cfg *Config) error {
@@ -197,32 +165,17 @@ func validateTargetAddressIfNeeded(cfg *Config) error {
 }
 
 var (
-	errInvalidTargetAddress = errors.New("invalid target address\n   Expected format host:port, e.g. 127.0.0.1:8000\n   Make sure the address is correct and reachable")
-	errInvalidTargetPort    = errors.New("invalid port\n   Valid range: 1-65535")
+	errInvalidTargetAddress = targetaddr.ErrInvalidAddress
+	errInvalidTargetPort    = targetaddr.ErrInvalidPort
 )
 
 // IsTargetValidationError reports whether parsing or validation rejected a local target.
 func IsTargetValidationError(err error) bool {
-	return errors.Is(err, errInvalidTargetAddress) || errors.Is(err, errInvalidTargetPort)
+	return errors.Is(err, targetaddr.ErrInvalidAddress) || errors.Is(err, targetaddr.ErrInvalidPort)
 }
 
 func validateTargetAddress(addr string) error {
-	host, portStr, err := net.SplitHostPort(addr)
-	if err != nil || !validTargetHost(host, strings.HasPrefix(addr, "[")) {
-		return errInvalidTargetAddress
-	}
-	if pnum, e := strconv.Atoi(portStr); e != nil || support.ParsePort(portStr) != portStr || pnum <= 0 || pnum > 65535 {
-		return errInvalidTargetPort
-	}
-	return nil
-}
-
-func validTargetHost(host string, bracketed bool) bool {
-	if bracketed {
-		ip, err := netip.ParseAddr(host)
-		return err == nil && ip.Is6()
-	}
-	return host != "" && !strings.ContainsAny(host, "/\\[]?#@%") && !strings.ContainsFunc(host, unicode.IsSpace)
+	return targetaddr.Validate(addr)
 }
 
 func enforceEncryptionRequirements(cfg *Config) error {
@@ -260,7 +213,7 @@ func warnOnSensitiveFlagUsage(cfg *Config) {
 	for _, entry := range entries {
 		if entry.used && strings.TrimSpace(entry.value) != "" {
 			fmt.Fprintf(os.Stderr, "%s%s was provided via CLI and is visible to other local users in process listings "+
-				"and shell history while the client runs; use %s-file or %s-stdin instead\n", support.TerminalEmoji("⚠️  "), entry.label, entry.label, entry.label)
+				"and shell history while the client runs; use %s-file or %s-stdin instead\n", terminal.Emoji("⚠️  "), entry.label, entry.label, entry.label)
 		}
 	}
 }

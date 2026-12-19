@@ -21,9 +21,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xtaci/smux"
 
-	"github.com/fortunnels/client/internal/config"
 	sec "github.com/fortunnels/client/internal/security"
-	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/internal/tunnelerr"
 	"github.com/fortunnels/client/shared/wsconn"
 )
 
@@ -61,22 +60,25 @@ func TestStartDataPlaneUDPContext_WrapFailureIsPermanent(t *testing.T) {
 	wrapFailure := errors.New("nonce source failed")
 	originalWrapper := wrapClientStream
 	var wrapperCalls atomic.Int32
-	wrapClientStream = func(io.ReadWriteCloser, string, config.EncryptionSettings, *sec.ClientStreamNegotiation) (io.ReadWriteCloser, error) {
+	wrapClientStream = func(io.ReadWriteCloser, string, EncryptionSettings, *sec.ClientStreamNegotiation) (io.ReadWriteCloser, error) {
 		wrapperCalls.Add(1)
 		return nil, wrapFailure
 	}
 	t.Cleanup(func() { wrapClientStream = originalWrapper })
 
-	runtime := config.RuntimeSettings{
+	runtime := RuntimeSettings{
 		PingInterval:          30 * time.Second,
 		PingTimeout:           5 * time.Second,
 		SmuxKeepAliveInterval: 30 * time.Second,
 		SmuxKeepAliveTimeout:  90 * time.Second,
 	}
-	encryption := config.EncryptionSettings{Enabled: true, PSK: "test-secret"}
+	encryption := EncryptionSettings{Enabled: true, PSK: "test-secret"}
 	listenAddr := "127.0.0.1:0"
 
-	err := StartDataPlaneUDPContext(t.Context(), server.URL, "t1", "127.0.0.1:53", listenAddr, runtime, encryption, "auth")
+	err := StartDataPlaneUDPContext(t.Context(), &UDPStartConfig{
+		ServerURL: server.URL, TunnelID: "t1", Dst: "127.0.0.1:53", ListenAddr: listenAddr,
+		Runtime: runtime, Encryption: encryption, DPAuthToken: "auth",
+	})
 	var permanent permanentError
 	require.ErrorAs(t, err, &permanent)
 	require.ErrorIs(t, err, wrapFailure)
@@ -217,7 +219,7 @@ func TestReadUDPPacket_InvalidSize(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := readUDPPacket(bytes.NewReader(tt.frame))
 			require.ErrorIs(t, err, tt.wantErr)
-			require.Equal(t, tt.benign, support.IsBenignCopyError(err))
+			require.Equal(t, tt.benign, tunnelerr.IsBenignCopyError(err))
 		})
 	}
 }

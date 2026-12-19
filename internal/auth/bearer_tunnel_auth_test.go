@@ -24,24 +24,24 @@ func TestCheckBearerNotRejectedAsGuest(t *testing.T) {
 
 	t.Run("empty bearer", func(t *testing.T) {
 		t.Parallel()
-		require.NoError(t, CheckBearerNotRejectedAsGuest("", true, TunnelGuestSignals{IsGuest: true}))
+		require.NoError(t, CheckBearerNotRejectedAsGuest(CredentialSource{FromConfigFile: true}, TunnelGuestSignals{IsGuest: true}, ""))
 	})
 
 	t.Run("owned tunnel", func(t *testing.T) {
 		t.Parallel()
-		require.NoError(t, CheckBearerNotRejectedAsGuest("ft_live", true, TunnelGuestSignals{UserID: 42}))
+		require.NoError(t, CheckBearerNotRejectedAsGuest(CredentialSource{Bearer: "ft_live", FromConfigFile: true}, TunnelGuestSignals{UserID: 42}, ""))
 	})
 
 	t.Run("guest via omitted is_guest", func(t *testing.T) {
 		t.Parallel()
-		err := CheckBearerNotRejectedAsGuest("ft_revoked", true, TunnelGuestSignals{UserID: 0})
+		err := CheckBearerNotRejectedAsGuest(CredentialSource{Bearer: "ft_revoked", FromConfigFile: true}, TunnelGuestSignals{UserID: 0}, "")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "config add-authtoken")
 	})
 
 	t.Run("config file bearer rejected", func(t *testing.T) {
 		t.Parallel()
-		err := CheckBearerNotRejectedAsGuest("ft_revoked", true, TunnelGuestSignals{IsGuest: true})
+		err := CheckBearerNotRejectedAsGuest(CredentialSource{Bearer: "ft_revoked", FromConfigFile: true}, TunnelGuestSignals{IsGuest: true}, "")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "config add-authtoken")
 		assert.Contains(t, err.Error(), "agent.authtoken")
@@ -49,7 +49,7 @@ func TestCheckBearerNotRejectedAsGuest(t *testing.T) {
 
 	t.Run("explicit bearer rejected", func(t *testing.T) {
 		t.Parallel()
-		err := CheckBearerNotRejectedAsGuest("ft_revoked", false, TunnelGuestSignals{IsGuest: true})
+		err := CheckBearerNotRejectedAsGuest(CredentialSource{Bearer: "ft_revoked"}, TunnelGuestSignals{IsGuest: true}, "")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "config add-authtoken")
 		assert.Contains(t, err.Error(), "FORTUNNELS_TOKEN")
@@ -62,7 +62,7 @@ func TestMapCreateTunnelAuthError(t *testing.T) {
 	t.Run("401 with config authtoken", func(t *testing.T) {
 		t.Parallel()
 		createErr := fmt.Errorf("server returned status 401: unauthorized")
-		err := MapCreateTunnelAuthError(createErr, "ft_revoked", true)
+		err := MapCreateTunnelAuthError(createErr, CredentialSource{Bearer: "ft_revoked", FromConfigFile: true}, "")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "saved authtoken")
 		assert.Contains(t, err.Error(), "config add-authtoken")
@@ -71,12 +71,12 @@ func TestMapCreateTunnelAuthError(t *testing.T) {
 	t.Run("401 without bearer", func(t *testing.T) {
 		t.Parallel()
 		createErr := fmt.Errorf("server returned status 401: unauthorized")
-		require.NoError(t, MapCreateTunnelAuthError(createErr, "", true))
+		require.NoError(t, MapCreateTunnelAuthError(createErr, CredentialSource{FromConfigFile: true}, ""))
 	})
 
 	t.Run("non-401 with bearer", func(t *testing.T) {
 		t.Parallel()
 		createErr := fmt.Errorf("server returned status 403: forbidden")
-		require.NoError(t, MapCreateTunnelAuthError(createErr, "ft_revoked", true))
+		require.NoError(t, MapCreateTunnelAuthError(createErr, CredentialSource{Bearer: "ft_revoked", FromConfigFile: true}, ""))
 	})
 }

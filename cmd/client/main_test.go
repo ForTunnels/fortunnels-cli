@@ -14,27 +14,8 @@ import (
 
 	"github.com/fortunnels/client/internal/config"
 	ctrlTunnel "github.com/fortunnels/client/internal/control"
-	"github.com/fortunnels/client/internal/support"
+	term "github.com/fortunnels/client/internal/terminal"
 )
-
-func TestParsePort(t *testing.T) {
-	cases := []struct {
-		in   string
-		port string
-	}{
-		{"8000", "8000"},
-		{":9000", "9000"},
-		{"127.0.0.1:8080", ""},
-		{"localhost:3000", ""},
-		{"bad:value", ""},
-		{"abc", ""},
-	}
-	for _, c := range cases {
-		if p := support.ParsePort(c.in); p != c.port {
-			t.Fatalf("parsePort(%q)=%q want %q", c.in, p, c.port)
-		}
-	}
-}
 
 func TestPrintCreatedTunnel(t *testing.T) {
 	old := os.Stdout
@@ -114,7 +95,7 @@ func TestParseConfig_ValidationFailureReturnsExitCode2(t *testing.T) {
 	if got := exitCodeFor(err); got != 2 {
 		t.Fatalf("exitCodeFor() = %d, want 2", got)
 	}
-	if got, want := err.Error(), support.TerminalEmoji("❌ ")+errors.Unwrap(codeErr.err).Error(); got != want {
+	if got, want := err.Error(), term.Emoji("❌ ")+errors.Unwrap(codeErr.err).Error(); got != want {
 		t.Fatalf("validation error = %q, want %q", got, want)
 	}
 }

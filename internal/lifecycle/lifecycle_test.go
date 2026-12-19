@@ -1,18 +1,26 @@
 // SPDX-License-Identifier: PROPRIETARY
 // Copyright (c) 2026 ForTunnels
 
-package support
+package lifecycle
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
-func TestLifecycleRecordRejectsUnrelatedEvents(t *testing.T) {
+func TestServerTextLimitsDisplayedRunes(t *testing.T) {
+	text := strings.Repeat("界", 512)
+	assert.Equal(t, text, ServerText([]byte(`"\u0000\u202e`+text+`overflow"`)))
+	assert.Empty(t, ServerText([]byte(`{}`)))
+}
+
+func TestRecordRejectsUnrelatedEvents(t *testing.T) {
 	tests := []struct{ name, raw string }{
 		{"unrelated event", `{"event":"other","tunnel_id":"t","outcome":{"action":"stop_error"}}`},
 		{"foreign legacy close", `{"event":"tunnel_closed","tunnel_id":"other"}`},
@@ -21,7 +29,7 @@ func TestLifecycleRecordRejectsUnrelatedEvents(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var record LifecycleRecord
+			var record WatchRecord
 			require.NoError(t, json.Unmarshal([]byte(tt.raw), &record))
 			_, ok := record.ForTunnel("t")
 			require.False(t, ok)
@@ -29,7 +37,7 @@ func TestLifecycleRecordRejectsUnrelatedEvents(t *testing.T) {
 	}
 }
 
-func TestLifecycleRecordForTunnel(t *testing.T) {
+func TestRecordForTunnel(t *testing.T) {
 	tests := []struct {
 		name, raw string
 		reason    string
@@ -79,7 +87,7 @@ func TestLifecycleRecordForTunnel(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var record LifecycleRecord
+			var record WatchRecord
 			require.NoError(t, json.Unmarshal([]byte(tt.raw), &record))
 			payload, ok := record.ForTunnel("t")
 			require.True(t, ok)

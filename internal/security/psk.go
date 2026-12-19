@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/crypto/chacha20poly1305"
 
-	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/internal/numconv"
 )
 
 // Legacy frames carry a 4-byte big-endian ciphertext length, a 24-byte
@@ -195,7 +195,7 @@ func (c *ClientAEAD) writeFrame(p []byte) (bool, error) {
 		c.encCtr++
 	}
 	// ToUint32Size already validates the size limit, no need for duplicate check
-	l, err := support.ToUint32Size(len(p) + chacha20poly1305.Overhead)
+	l, err := numconv.ToUint32Size(len(p) + chacha20poly1305.Overhead)
 	if err != nil {
 		return false, err
 	}

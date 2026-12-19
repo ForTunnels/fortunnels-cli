@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/fortunnels/client/internal/serverorigin"
-	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/internal/terminal"
 )
 
 // DefaultBaseURL is the production API base.
@@ -278,7 +278,7 @@ func decodeAPIError(status int, raw []byte) *Error {
 	}
 	// Error() reaches the terminal; a server must not inject output lines or
 	// escape sequences through it.
-	apiErr.Code = support.SanitizeTerminalText(apiErr.Code)
-	apiErr.Message = support.SanitizeTerminalText(apiErr.Message)
+	apiErr.Code = terminal.SanitizeText(apiErr.Code)
+	apiErr.Message = terminal.SanitizeText(apiErr.Message)
 	return apiErr
 }

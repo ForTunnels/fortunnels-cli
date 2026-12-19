@@ -10,8 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/fortunnels/client/internal/support"
 )
 
 // TunnelSelection describes the local target and the reserved address or inbox to serve.
@@ -108,7 +106,7 @@ func (s *TunnelSelection) applyCreationPositionals(args []string, local, protoco
 		return nil
 	}
 	target := args[len(args)-1]
-	if port := support.ParsePort(target); port != "" {
+	if port := parsePort(target); port != "" {
 		target = targetForPort(s.Protocol, port)
 	}
 	if err := validateTargetAddress(target); err != nil {

@@ -14,7 +14,7 @@ func (accountRequiredCreateError) HTTPStatus() int   { return 401 }
 
 func TestAccountRequiredInvalidBearerHasNoGuestFallback(t *testing.T) {
 	t.Parallel()
-	err := MapCreateTunnelAuthError(accountRequiredCreateError{}, "bad-token", true, "tcp")
+	err := MapCreateTunnelAuthError(accountRequiredCreateError{}, CredentialSource{Bearer: "bad-token", FromConfigFile: true}, "tcp")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "-login and -pass-stdin")
 	require.NotContains(t, err.Error(), "guest mode")

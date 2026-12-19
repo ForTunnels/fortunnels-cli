@@ -17,7 +17,7 @@ import (
 	"github.com/fortunnels/client/internal/auth"
 	"github.com/fortunnels/client/internal/config"
 	ctrl "github.com/fortunnels/client/internal/control"
-	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/internal/tunnelerr"
 )
 
 func TestNewCreateRequestIncludesCLIBuildVersion(t *testing.T) {
@@ -103,9 +103,9 @@ func TestServerGuidanceReplacesLegacyHints(t *testing.T) {
 			ServerURL: server.URL, LocalAddr: "localhost:5432", Protocol: "tcp", Client: server.Client(), Bearer: tc.bearer,
 		}, ctrl.DefaultInUseRetry(), nil)
 		require.Error(t, err)
-		got := auth.MapCreateTunnelAuthError(err, tc.bearer, true, "tcp")
+		got := auth.MapCreateTunnelAuthError(err, auth.CredentialSource{Bearer: tc.bearer, FromConfigFile: true}, "tcp")
 		if got == nil {
-			got = withReservationHint(support.HandleTunnelCreationError(err, server.URL, "tcp", "localhost:5432"))
+			got = withReservationHint(tunnelerr.HandleTunnelCreationError(err, server.URL, "tcp", "localhost:5432"))
 		}
 		require.ErrorContains(t, got, tc.context)
 		require.Equal(t, 1, strings.Count(got.Error(), "new %s advice"))

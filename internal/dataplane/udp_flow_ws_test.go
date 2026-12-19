@@ -21,7 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xtaci/smux"
 
-	"github.com/fortunnels/client/internal/config"
 	sec "github.com/fortunnels/client/internal/security"
 	"github.com/fortunnels/client/shared/wsconn"
 )
@@ -149,7 +148,7 @@ func startWSFlowFixture(t *testing.T, advertise bool, psk ...wsPSKOptions) (*htt
 	return server, fx
 }
 
-func setupTestReverseUDP(t *testing.T, options wsPSKOptions, enc config.EncryptionSettings) (io.ReadWriteCloser, *wsFlowFixture, error) {
+func setupTestReverseUDP(t *testing.T, options wsPSKOptions, enc EncryptionSettings) (io.ReadWriteCloser, *wsFlowFixture, error) {
 	t.Helper()
 	server, fx := startWSFlowFixture(t, true, options)
 	sess, features, cleanup, err := createDataPlaneSessionWithFeatures(dataPlaneEndpoint{serverURL: server.URL, tunnelID: "t-flow"}, testUDPRuntime())
@@ -167,7 +166,7 @@ func captureUDPWrap(t *testing.T) **sec.ClientStreamNegotiation {
 	old := wrapClientStream
 	t.Cleanup(func() { wrapClientStream = old })
 	var n *sec.ClientStreamNegotiation
-	wrapClientStream = func(s io.ReadWriteCloser, _ string, _ config.EncryptionSettings, got *sec.ClientStreamNegotiation) (io.ReadWriteCloser, error) {
+	wrapClientStream = func(s io.ReadWriteCloser, _ string, _ EncryptionSettings, got *sec.ClientStreamNegotiation) (io.ReadWriteCloser, error) {
 		n = got
 		return s, nil
 	}
@@ -176,7 +175,7 @@ func captureUDPWrap(t *testing.T) **sec.ClientStreamNegotiation {
 
 func TestReverseUDPWS_OffersV2WhenServerAdvertises(t *testing.T) {
 	n := captureUDPWrap(t)
-	_, fx, err := setupTestReverseUDP(t, wsPSKOptions{token: true}, config.EncryptionSettings{Enabled: true})
+	_, fx, err := setupTestReverseUDP(t, wsPSKOptions{token: true}, EncryptionSettings{Enabled: true})
 	require.NoError(t, err)
 	require.NotNil(t, *n)
 	require.True(t, (*n).V2)
@@ -190,7 +189,7 @@ func TestReverseUDPWS_OffersV2WhenServerAdvertises(t *testing.T) {
 
 func TestReverseUDPWS_ServerWithoutTokenKeepsGuardedLegacy(t *testing.T) {
 	n := captureUDPWrap(t)
-	_, fx, err := setupTestReverseUDP(t, wsPSKOptions{}, config.EncryptionSettings{Enabled: true})
+	_, fx, err := setupTestReverseUDP(t, wsPSKOptions{}, EncryptionSettings{Enabled: true})
 	require.NoError(t, err)
 	require.NotNil(t, *n)
 	require.False(t, (*n).V2)
@@ -211,7 +210,7 @@ func TestReverseUDPWS_BadV2AckFailsSetup(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.options.token = true
-			w, _, err := setupTestReverseUDP(t, tc.options, config.EncryptionSettings{Enabled: true, PSK: "key"})
+			w, _, err := setupTestReverseUDP(t, tc.options, EncryptionSettings{Enabled: true, PSK: "key"})
 			require.Error(t, err)
 			require.Nil(t, w)
 		})
@@ -219,7 +218,7 @@ func TestReverseUDPWS_BadV2AckFailsSetup(t *testing.T) {
 }
 
 func TestReverseUDPWS_V2AckTimeout(t *testing.T) {
-	w, fx, err := setupTestReverseUDP(t, wsPSKOptions{token: true, silent: true, watchClose: true}, config.EncryptionSettings{Enabled: true, PSK: "key"})
+	w, fx, err := setupTestReverseUDP(t, wsPSKOptions{token: true, silent: true, watchClose: true}, EncryptionSettings{Enabled: true, PSK: "key"})
 	require.Error(t, err)
 	require.Nil(t, w)
 	require.True(t, isTimeoutError(err))
@@ -237,9 +236,12 @@ func TestReverseUDPWS_CancelWhileWaitingForV2Ack(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	enc := config.EncryptionSettings{Enabled: true, RequireV2: true, PSK: "key"}
+	enc := EncryptionSettings{Enabled: true, RequireV2: true, PSK: "key"}
 	go func() {
-		done <- StartDataPlaneUDPContext(ctx, server.URL, "t-flow", "127.0.0.1:9", listenAddr, testUDPRuntime(), enc, "tok")
+		done <- StartDataPlaneUDPContext(ctx, &UDPStartConfig{
+			ServerURL: server.URL, TunnelID: "t-flow", Dst: "127.0.0.1:9", ListenAddr: listenAddr,
+			Runtime: testUDPRuntime(), Encryption: enc, DPAuthToken: "tok",
+		})
 	}()
 	select {
 	case pre := <-fx.prefaces:
@@ -265,8 +267,8 @@ func TestReverseUDPWS_CancelWhileWaitingForV2Ack(t *testing.T) {
 	require.NoError(t, listener.Close())
 }
 
-func testUDPRuntime() config.RuntimeSettings {
-	return config.RuntimeSettings{
+func testUDPRuntime() RuntimeSettings {
+	return RuntimeSettings{
 		PingInterval:          30 * time.Second,
 		PingTimeout:           5 * time.Second,
 		SmuxKeepAliveInterval: 30 * time.Second,
@@ -290,7 +292,10 @@ func runReverseUDPClient(t *testing.T, serverURL string) string {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- StartDataPlaneUDPContext(ctx, serverURL, "t-flow", "127.0.0.1:9", listenAddr, testUDPRuntime(), config.EncryptionSettings{}, "tok")
+		done <- StartDataPlaneUDPContext(ctx, &UDPStartConfig{
+			ServerURL: serverURL, TunnelID: "t-flow", Dst: "127.0.0.1:9", ListenAddr: listenAddr,
+			Runtime: testUDPRuntime(), Encryption: EncryptionSettings{}, DPAuthToken: "tok",
+		})
 	}()
 	t.Cleanup(func() {
 		cancel()

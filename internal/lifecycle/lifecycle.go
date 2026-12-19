@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: PROPRIETARY
 // Copyright (c) 2026 ForTunnels
 
-package support
+// Package lifecycle decodes tunnel lifecycle records from the client wire
+// protocol into safe process actions.
+package lifecycle
 
 import (
 	"encoding/json"
 	"strings"
 
+	"github.com/fortunnels/client/internal/terminal"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
@@ -17,7 +20,7 @@ func ServerText(raw json.RawMessage) string {
 	if json.Unmarshal(raw, &value) != nil {
 		return ""
 	}
-	return strings.TrimSpace(SanitizeTerminalText(value))
+	return strings.TrimSpace(terminal.SanitizeText(value))
 }
 
 // DecodeOutcome accepts only the fixed process actions. A closed tunnel cannot
@@ -43,9 +46,9 @@ func DecodeOutcome(raw json.RawMessage, closed bool) *protocolv1.LifecycleOutcom
 	}
 }
 
-// LifecycleRecord reads either a watch payload or a flat control-stream event.
+// WatchRecord reads either a watch payload or a flat control-stream event.
 // The raw field shields the legacy fields from incompatible extensions.
-type LifecycleRecord struct {
+type WatchRecord struct {
 	protocolv1.LifecycleEventPayload
 	Event      string          `json:"event"`
 	RawOutcome json.RawMessage `json:"outcome"`
@@ -53,7 +56,7 @@ type LifecycleRecord struct {
 
 // ForTunnel checks the event type and scope before applying any action. Older
 // watches can send a legacy close with no ID on a single-tunnel subscription.
-func (r *LifecycleRecord) ForTunnel(id string) (protocolv1.LifecycleEventPayload, bool) {
+func (r *WatchRecord) ForTunnel(id string) (protocolv1.LifecycleEventPayload, bool) {
 	closed := r.Event == protocolv1.EventTunnelClosed
 	if !closed && r.Event != protocolv1.EventTunnelUpdated {
 		return protocolv1.LifecycleEventPayload{}, false

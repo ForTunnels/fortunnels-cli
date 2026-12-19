@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: PROPRIETARY
 // Copyright (c) 2026 ForTunnels
 
-package support
+package tunnelerr
 
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/fortunnels/client/internal/terminal"
 )
 
 func TestIsConnRefused(t *testing.T) {
@@ -139,6 +142,34 @@ func (e *nonTimeoutError) Error() string   { return "network error" }
 func (e *nonTimeoutError) Timeout() bool   { return false }
 func (e *nonTimeoutError) Temporary() bool { return false }
 
+func TestIsBenignCopyError(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		expected bool
+	}{
+		{"nil error", nil, true},
+		{"EOF", io.EOF, true},
+		{"UnexpectedEOF", io.ErrUnexpectedEOF, true},
+		{"ErrClosedPipe", io.ErrClosedPipe, true},
+		{"net.ErrClosed", net.ErrClosed, true},
+		{"connection closed message", &net.OpError{Err: &os.SyscallError{Err: net.ErrClosed}}, true},
+		{"broken pipe message", errors.New("broken pipe"), true},
+		{"stream closed message", errors.New("stream closed"), true},
+		{"arbitrary EOF text", errors.New("remote returned EOF while processing request"), false},
+		{"real error", errors.New("permission denied"), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := IsBenignCopyError(tt.err)
+			if result != tt.expected {
+				t.Errorf("IsBenignCopyError(%v) = %v, want %v", tt.err, result, tt.expected)
+			}
+		})
+	}
+}
+
 func TestHandleTunnelCreationError(t *testing.T) {
 	serverURL := "https://fortunnels.example"
 
@@ -150,7 +181,7 @@ func TestHandleTunnelCreationError(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error")
 		}
-		want := TerminalEmoji("❌ ") + "Unable to connect to server: https://fortunnels.example\n   Make sure the server is running"
+		want := terminal.Emoji("❌ ") + "Unable to connect to server: https://fortunnels.example\n   Make sure the server is running"
 		if err.Error() != want {
 			t.Errorf("unexpected message: %v", err)
 		}

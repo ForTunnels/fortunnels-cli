@@ -7,20 +7,15 @@ import (
 	"context"
 	"encoding/json"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/gorilla/websocket"
-
-	"github.com/fortunnels/client/internal/config"
-	"github.com/fortunnels/client/internal/dataplane"
-	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/internal/lifecycle"
+	"github.com/fortunnels/client/internal/terminal"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
-	"github.com/fortunnels/client/shared/wsconn"
 )
 
 var debugLogging = strings.Contains(
@@ -70,152 +65,21 @@ type LifecyclePoll struct {
 
 // Watch consumes advice on normal subscription acknowledgements, using the
 // same service, audience and startup latch as the fallback status poll.
-func (p *LifecyclePoll) Watch(ctx context.Context, runtime config.RuntimeSettings, onTerminal func(error)) {
+func (p *LifecyclePoll) Watch(ctx context.Context, settings WatchSettings, onTerminal func(error)) {
 	w := NewLifecycleWatcher(nil, onTerminal)
 	w.notices = p.Notices
 	w.trusted = protocolv1.TrustClientSupport(p.ServerURL)
 	w.tunnelID = p.ID
+	request := &lifecycleWatchRequest{
+		httpClient: p.Client,
+		serverURL:  p.ServerURL,
+		tunnelID:   p.ID,
+		bearer:     p.Bearer,
+		settings:   settings,
+	}
 	runLifecycleRetries(ctx, func(ctx context.Context) lifecycleAttemptResult {
-		return w.lifecycleWatchAttempt(ctx, p.Client, p.ServerURL, p.ID, p.Bearer, runtime)
+		return w.lifecycleWatchAttempt(ctx, request)
 	}, waitLifecycleRetry)
-}
-
-const (
-	lifecycleBackoffInitial = time.Second
-	lifecycleBackoffMax     = 30 * time.Second
-	lifecycleReadTimeout    = 90 * time.Second
-)
-
-// lifecycleAttemptResult summarizes one lifecycle WebSocket connection.
-type lifecycleAttemptResult struct {
-	terminal   bool  // a terminal event ended the watch
-	subscribed bool  // the server confirmed the subscription before the connection ended
-	err        error // why a non-terminal connection ended
-}
-
-// runLifecycleRetries reconnects the lifecycle watch with exponential backoff
-// until a terminal event arrives or ctx ends.
-func runLifecycleRetries(
-	ctx context.Context,
-	attempt func(context.Context) lifecycleAttemptResult,
-	wait func(context.Context, time.Duration) bool,
-) {
-	backoff := lifecycleBackoffInitial
-	for ctx.Err() == nil {
-		result := attempt(ctx)
-		if result.terminal || ctx.Err() != nil {
-			return
-		}
-		if result.subscribed {
-			// The server accepted this watch, so its drop starts a new failure sequence.
-			backoff = lifecycleBackoffInitial
-		}
-		if result.err != nil {
-			logDebug("lifecycle WebSocket unavailable; next retry in %s", backoff)
-		}
-		if !wait(ctx, backoff) {
-			return
-		}
-		backoff = min(backoff*2, lifecycleBackoffMax)
-	}
-}
-
-// waitLifecycleRetry sleeps for d and reports false when ctx ended first.
-func waitLifecycleRetry(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
-}
-
-func (w *Watcher) lifecycleWatchAttempt(ctx context.Context, httpClient *http.Client, serverURL, tunnelID, bearer string, runtime config.RuntimeSettings) lifecycleAttemptResult {
-	// handleControlMessage signals the server's "subscribed" acknowledgement here.
-	ackCh := make(chan struct{}, 1)
-	terminal, err := w.watchLifecycleConnection(ctx, httpClient, serverURL, tunnelID, bearer, runtime, ackCh)
-	return lifecycleAttemptResult{terminal: terminal, subscribed: len(ackCh) > 0, err: err}
-}
-
-func (w *Watcher) watchLifecycleConnection(
-	ctx context.Context,
-	httpClient *http.Client,
-	serverURL, tunnelID, bearer string,
-	runtime config.RuntimeSettings,
-	ackCh chan<- struct{},
-) (bool, error) {
-	wsURL, err := buildControlWebSocketURL(serverURL, tunnelID)
-	if err != nil {
-		return false, err
-	}
-	dialer := *websocket.DefaultDialer
-	baseDial := dialer.NetDialContext
-	if baseDial == nil {
-		baseDial = (&net.Dialer{}).DialContext
-	}
-	stopDialCancellation := func() bool { return false }
-	dialer.NetDialContext = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-		dialConn, dialErr := baseDial(dialCtx, network, addr)
-		if dialErr == nil {
-			stopDialCancellation = context.AfterFunc(ctx, func() { _ = dialConn.Close() })
-		}
-		return dialConn, dialErr
-	}
-	conn, resp, err := dialer.DialContext(ctx, wsURL, wsDialHeaders(httpClient, serverURL, bearer))
-	defer stopDialCancellation()
-	if resp != nil && resp.Body != nil {
-		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusForbidden && w.trusted && w.onTerminal != nil {
-			if refusal := protocolv1.ReadClientRefusal(resp.Body); refusal != nil {
-				w.onTerminal(refusal)
-				return true, nil
-			}
-		}
-	}
-	if err != nil {
-		return false, err
-	}
-	defer conn.Close()
-	conn.SetReadLimit(wsconn.MaxWebSocketMessageSize)
-	if deadlineErr := conn.SetReadDeadline(time.Now().Add(lifecycleReadTimeout)); deadlineErr != nil {
-		return false, deadlineErr
-	}
-	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(lifecycleReadTimeout)) })
-	intervalCh := make(chan time.Duration, 1)
-	done := make(chan struct{})
-	var doneOnce sync.Once
-	closed := make(chan struct{})
-	go func() {
-		defer close(closed)
-		select {
-		case <-ctx.Done():
-		case <-done:
-		}
-		_ = conn.Close()
-	}()
-	defer func() { doneOnce.Do(func() { close(done) }); <-closed }()
-	pingInterval, pingTimeout := runtime.PingInterval, runtime.PingTimeout
-	if pingInterval <= 0 {
-		pingInterval = 30 * time.Second
-	}
-	if pingTimeout <= 0 {
-		pingTimeout = 5 * time.Second
-	}
-	ticker := time.NewTicker(pingInterval)
-	defer ticker.Stop()
-	dataplane.StartControlPingLoop(done, &doneOnce, conn, ticker, pingTimeout)
-	lastStatus := statusActive
-	for {
-		var msg protocolv1.Envelope
-		if readErr := conn.ReadJSON(&msg); readErr != nil {
-			return false, readErr
-		}
-		if w.handleControlMessage(msg, ackCh, intervalCh, done, &doneOnce, runtime.WatchInterval, &lastStatus) {
-			return true, nil
-		}
-	}
 }
 
 // StatusExpired is the wire value for expired tunnel status.
@@ -344,13 +208,13 @@ func (w *Watcher) printTunnelStatusChange(status string) {
 	case StatusExpired:
 		return
 	case statusActive:
-		w.out.Printf("%sTunnel status changed to active on server\n", support.TerminalEmoji("✅ "))
+		w.out.Printf("%sTunnel status changed to active on server\n", terminal.Emoji("✅ "))
 	case statusPaused:
-		w.out.Printf("%sTunnel status changed to paused on server\n", support.TerminalEmoji("⏸️ "))
+		w.out.Printf("%sTunnel status changed to paused on server\n", terminal.Emoji("⏸️ "))
 	case statusNotActive:
-		w.out.Printf("%sTunnel status changed to not active on server\n", support.TerminalEmoji("⚪ "))
+		w.out.Printf("%sTunnel status changed to not active on server\n", terminal.Emoji("⚪ "))
 	default:
-		w.out.Printf("%sTunnel status changed on server: %s\n", support.TerminalEmoji("📨 "), support.SanitizeTerminalText(status))
+		w.out.Printf("%sTunnel status changed on server: %s\n", terminal.Emoji("📨 "), terminal.SanitizeText(status))
 	}
 }
 
@@ -365,26 +229,14 @@ func (w *Watcher) handleControlMessage(
 ) bool {
 	switch msg.Type {
 	case protocolv1.MessageTypePong:
-		w.out.Printf("%sPing received at %s\n", support.TerminalEmoji("💓 "), time.Now().Format("15:04:05"))
+		w.out.Printf("%sPing received at %s\n", terminal.Emoji("💓 "), time.Now().Format("15:04:05"))
 	case protocolv1.EventTunnelClosed, protocolv1.EventTunnelUpdated:
 		payload, ok := decodeLifecyclePayload(msg, w.tunnelID)
 		if !ok {
 			return false
 		}
-		if support.TerminalEvent(msg.Type, &payload) {
-			logDebug("terminal event reason=%s", support.SanitizeTerminalText(payload.Reason))
-			terminalErr := LifecycleError(&payload)
-			if w.trusted && payload.TunnelID == w.tunnelID && msg.Type == protocolv1.EventTunnelClosed {
-				if refusal := protocolv1.ClientRefusal(payload.Reason); refusal != nil {
-					terminalErr = refusal
-				}
-			}
-			if w.onTerminal != nil {
-				w.onTerminal(terminalErr)
-			} else {
-				w.out.Println(terminalErr.Error())
-			}
-			doneOnce.Do(func() { close(done) })
+		if lifecycle.TerminalEvent(msg.Type, &payload) {
+			w.handleTerminalEvent(msg.Type, &payload, done, doneOnce)
 			return true
 		}
 		if payload.Status != "" && (lastStatus == nil || *lastStatus != payload.Status) {
@@ -403,7 +255,7 @@ func (w *Watcher) handleControlMessage(
 		}
 		notifyAckReceived(ackCh)
 		updateFallbackInterval(intervalCh, defaultWatchInterval)
-		w.out.Printf("%sMessage: %s\n", support.TerminalEmoji("📨 "), support.SanitizeTerminalText(msg.Type))
+		w.out.Printf("%sMessage: %s\n", terminal.Emoji("📨 "), terminal.SanitizeText(msg.Type))
 	case protocolv1.MessageTypeError:
 		if w.trusted && w.onTerminal != nil {
 			if refusal := protocolv1.DecodeClientRefusal(msg.Payload); refusal != nil {
@@ -414,16 +266,32 @@ func (w *Watcher) handleControlMessage(
 		}
 		var payload protocolv1.ErrorPayload
 		if err := msg.DecodePayload(&payload); err == nil && payload.Message != "" {
-			w.out.Printf("%sError: %s\n", support.TerminalEmoji("❌ "), support.SanitizeTerminalText(payload.Message))
+			w.out.Printf("%sError: %s\n", terminal.Emoji("❌ "), terminal.SanitizeText(payload.Message))
 		}
 	default:
-		w.out.Printf("%sMessage: %s\n", support.TerminalEmoji("📨 "), support.SanitizeTerminalText(msg.Type))
+		w.out.Printf("%sMessage: %s\n", terminal.Emoji("📨 "), terminal.SanitizeText(msg.Type))
 	}
 	return false
 }
 
+func (w *Watcher) handleTerminalEvent(event string, payload *protocolv1.LifecycleEventPayload, done chan struct{}, doneOnce *sync.Once) {
+	logDebug("terminal event reason=%s", terminal.SanitizeText(payload.Reason))
+	terminalErr := LifecycleError(payload)
+	if w.trusted && payload.TunnelID == w.tunnelID && event == protocolv1.EventTunnelClosed {
+		if refusal := protocolv1.ClientRefusal(payload.Reason); refusal != nil {
+			terminalErr = refusal
+		}
+	}
+	if w.onTerminal != nil {
+		w.onTerminal(terminalErr)
+	} else {
+		w.out.Println(terminalErr.Error())
+	}
+	doneOnce.Do(func() { close(done) })
+}
+
 func decodeLifecyclePayload(msg protocolv1.Envelope, id string) (protocolv1.LifecycleEventPayload, bool) {
-	var record support.LifecycleRecord
+	var record lifecycle.WatchRecord
 	if err := msg.DecodePayload(&record); err != nil {
 		return protocolv1.LifecycleEventPayload{}, false
 	}

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/internal/terminal"
 )
 
 const (
@@ -92,70 +92,12 @@ type EncryptionFlags struct {
 	EncryptRequireV2 bool
 }
 
-// RuntimeSettings bundles frequently used timing knobs.
-type RuntimeSettings struct {
-	PingInterval          time.Duration
-	PingTimeout           time.Duration
-	SmuxKeepAliveInterval time.Duration
-	SmuxKeepAliveTimeout  time.Duration
-	WatchInterval         time.Duration
-	QUICPort              int
-	DTLSPort              int
-	TransportCAPath       string
-}
-
-// QUICPortString returns the QUIC server port as a dial string.
-func (r RuntimeSettings) QUICPortString() string {
-	if r.QUICPort <= 0 {
-		return strconv.Itoa(defaultQUICPort)
+// getEnvTrimmed returns a trimmed environment variable value or empty string.
+func getEnvTrimmed(name string) string {
+	if v := os.Getenv(name); strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
 	}
-	return strconv.Itoa(r.QUICPort)
-}
-
-// DTLSPortString returns the DTLS server port as a dial string.
-func (r RuntimeSettings) DTLSPortString() string {
-	if r.DTLSPort <= 0 {
-		return strconv.Itoa(defaultDTLSPort)
-	}
-	return strconv.Itoa(r.DTLSPort)
-}
-
-// EncryptionSettings describes stream encryption preferences.
-type EncryptionSettings struct {
-	Enabled   bool
-	RequireV2 bool
-	PSK       string
-}
-
-// ReconnectBackoff bounds the delay between data-plane reconnect attempts
-// (--backoff-initial, --backoff-max). Zero fields select the transport defaults.
-type ReconnectBackoff struct {
-	Initial time.Duration
-	Max     time.Duration
-}
-
-// ReconnectBackoff extracts the configured reconnect backoff.
-func (c *Config) ReconnectBackoff() ReconnectBackoff {
-	return ReconnectBackoff{Initial: c.BackoffInitial, Max: c.BackoffMax}
-}
-
-// RuntimeSettings extracts timing configuration.
-func (c *Config) RuntimeSettings() RuntimeSettings {
-	return RuntimeSettings{
-		PingInterval:          c.PingInterval,
-		PingTimeout:           c.PingTimeout,
-		SmuxKeepAliveInterval: c.SmuxInterval,
-		SmuxKeepAliveTimeout:  c.SmuxTimeout,
-		WatchInterval:         c.WatchInterval,
-		QUICPort:              c.QUICPort,
-		DTLSPort:              c.DTLSPort,
-		TransportCAPath:       c.TransportCAPath,
-	}
-}
-
-// EncryptionSettings extracts encryption configuration.
-func (c *Config) EncryptionSettings() EncryptionSettings {
-	return EncryptionSettings{Enabled: c.Encrypt, RequireV2: c.EncryptRequireV2, PSK: c.PSK}
+	return ""
 }
 
 // Parse parses command-line flags and positional arguments into Config.
@@ -243,7 +185,7 @@ func Parse() (*Config, error) {
 	}
 	applyTransportPortEnv(cfg)
 	if cfg.TransportCAPath == "" {
-		cfg.TransportCAPath = support.GetEnvTrimmed("FORTUNNELS_TRANSPORT_CA")
+		cfg.TransportCAPath = getEnvTrimmed("FORTUNNELS_TRANSPORT_CA")
 	}
 
 	cfg.Protocol = strings.ToLower(strings.TrimSpace(cfg.Protocol))
@@ -391,12 +333,12 @@ func applyTransportPortEnv(cfg *Config) {
 	if cfg == nil {
 		return
 	}
-	if v := support.GetEnvTrimmed("FORTUNNELS_QUIC_PORT"); v != "" {
+	if v := getEnvTrimmed("FORTUNNELS_QUIC_PORT"); v != "" {
 		if p, err := strconv.Atoi(v); err == nil && p > 0 && p <= 65535 {
 			cfg.QUICPort = p
 		}
 	}
-	if v := support.GetEnvTrimmed("FORTUNNELS_DTLS_PORT"); v != "" {
+	if v := getEnvTrimmed("FORTUNNELS_DTLS_PORT"); v != "" {
 		if p, err := strconv.Atoi(v); err == nil && p > 0 && p <= 65535 {
 			cfg.DTLSPort = p
 		}
@@ -410,7 +352,7 @@ func applyConfigFileAuthtoken(cfg *Config, fileCfg *FileConfig) {
 	if strings.TrimSpace(cfg.Login) != "" {
 		if strings.TrimSpace(cfg.Password) != "" && !cfg.TokenFlagProvided {
 			if tok := strings.TrimSpace(fileCfg.Agent.Authtoken); tok != "" {
-				fmt.Fprintf(os.Stderr, "%sfortunnels.yml authtoken ignored; using --login credentials\n", support.TerminalEmoji("⚠️  "))
+				fmt.Fprintf(os.Stderr, "%sfortunnels.yml authtoken ignored; using --login credentials\n", terminal.Emoji("⚠️  "))
 			}
 		}
 		return

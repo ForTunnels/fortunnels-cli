@@ -13,6 +13,13 @@ const (
 	defaultReconnectBackoffMax     = 30 * time.Second
 )
 
+// ReconnectBackoff bounds the delay between data-plane reconnect attempts
+// (--backoff-initial, --backoff-max). Zero fields select the transport defaults.
+type ReconnectBackoff struct {
+	Initial time.Duration
+	Max     time.Duration
+}
+
 // normalizeReconnectBackoff applies the CLI defaults to unset bounds and keeps
 // the maximum at or above the initial delay.
 func normalizeReconnectBackoff(initial, maximum time.Duration) (normalizedInitial, normalizedMax time.Duration) {

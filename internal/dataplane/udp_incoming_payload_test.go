@@ -12,20 +12,18 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/fortunnels/client/internal/config"
 )
 
 func TestServeIncomingUDPStream_RelaysBufferedPayload(t *testing.T) {
 	t.Run("plaintext", func(t *testing.T) {
-		assertIncomingUDPRoundTrip(t, config.EncryptionSettings{})
+		assertIncomingUDPRoundTrip(t, EncryptionSettings{})
 	})
 	t.Run("encrypted", func(t *testing.T) {
-		assertIncomingUDPRoundTrip(t, config.EncryptionSettings{Enabled: true, PSK: "incoming-udp-test-pre-shared-key"})
+		assertIncomingUDPRoundTrip(t, EncryptionSettings{Enabled: true, PSK: "incoming-udp-test-pre-shared-key"})
 	})
 }
 
-func assertIncomingUDPRoundTrip(t *testing.T, enc config.EncryptionSettings) {
+func assertIncomingUDPRoundTrip(t *testing.T, enc EncryptionSettings) {
 	t.Helper()
 	backend, err := listenTestUDP()
 	require.NoError(t, err)

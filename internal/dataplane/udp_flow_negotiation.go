@@ -15,7 +15,6 @@ import (
 
 	"github.com/xtaci/smux"
 
-	"github.com/fortunnels/client/internal/config"
 	sec "github.com/fortunnels/client/internal/security"
 )
 
@@ -88,7 +87,7 @@ func sendUDPStreamPreface(stream io.Writer, pre reverseUDPPreface) (string, erro
 	return strings.TrimSpace(string(payload)), nil
 }
 
-func setupReverseUDPStream(sess *smux.Session, pre reverseUDPPreface, enc config.EncryptionSettings, features dataPlaneFeatures) (io.ReadWriteCloser, error) {
+func setupReverseUDPStream(sess *smux.Session, pre reverseUDPPreface, enc EncryptionSettings, features dataPlaneFeatures) (io.ReadWriteCloser, error) {
 	n, err := reverseUDPStreamNegotiation(enc, features, &pre)
 	if err != nil {
 		return nil, err
@@ -126,7 +125,7 @@ func setupReverseUDPStream(sess *smux.Session, pre reverseUDPPreface, enc config
 	return wrapped, nil
 }
 
-func reverseUDPStreamNegotiation(enc config.EncryptionSettings, features dataPlaneFeatures, pre *reverseUDPPreface) (*sec.ClientStreamNegotiation, error) {
+func reverseUDPStreamNegotiation(enc EncryptionSettings, features dataPlaneFeatures, pre *reverseUDPPreface) (*sec.ClientStreamNegotiation, error) {
 	if enc.Enabled && enc.RequireV2 && !features.pskStreamV2 {
 		return nil, permanentError{errStreamV2Required}
 	}

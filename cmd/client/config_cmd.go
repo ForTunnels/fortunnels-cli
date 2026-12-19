@@ -11,7 +11,7 @@ import (
 	"os"
 
 	"github.com/fortunnels/client/internal/config"
-	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/internal/terminal"
 )
 
 func runConfigCommand(args []string) int {
@@ -40,20 +40,20 @@ func runConfigAddAuthtoken(args []string) int {
 	}
 	token, err := source.read()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s%v\n", support.TerminalEmoji("❌ "), err)
+		fmt.Fprintf(os.Stderr, "%s%v\n", terminal.Emoji("❌ "), err)
 		return 1
 	}
 	path, err := config.DefaultConfigPath()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s%v\n", support.TerminalEmoji("❌ "), err)
+		fmt.Fprintf(os.Stderr, "%s%v\n", terminal.Emoji("❌ "), err)
 		return 1
 	}
 	if err := config.SaveAuthtoken(path, token); err != nil {
-		fmt.Fprintf(os.Stderr, "%s%v\n", support.TerminalEmoji("❌ "), err)
+		fmt.Fprintf(os.Stderr, "%s%v\n", terminal.Emoji("❌ "), err)
 		return 1
 	}
 	if source.argument != "" {
-		fmt.Fprintln(os.Stderr, support.TerminalEmoji("⚠️  ")+"The token was passed as an argument, so it may remain in your shell history; "+
+		fmt.Fprintln(os.Stderr, terminal.Emoji("⚠️  ")+"The token was passed as an argument, so it may remain in your shell history; "+
 			"use --stdin or --file next time.")
 	}
 	fmt.Printf("Authtoken saved to %s\n", path)
@@ -100,9 +100,9 @@ func parseAuthtokenSource(args []string) (authtokenSource, error) {
 func (s authtokenSource) read() (string, error) {
 	switch {
 	case s.fromStdin:
-		return support.ReadSecretStdin("authtoken")
+		return terminal.ReadSecretStdin("authtoken")
 	case s.file != "":
-		return support.ReadSecretFile(s.file)
+		return terminal.ReadSecretFile(s.file)
 	default:
 		return s.argument, nil
 	}
@@ -111,7 +111,7 @@ func (s authtokenSource) read() (string, error) {
 func runConfigCheck() int {
 	path, err := config.DefaultConfigPath()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s%v\n", support.TerminalEmoji("❌ "), err)
+		fmt.Fprintf(os.Stderr, "%s%v\n", terminal.Emoji("❌ "), err)
 		return 1
 	}
 	if _, statErr := os.Stat(path); statErr != nil {
@@ -119,16 +119,16 @@ func runConfigCheck() int {
 			fmt.Fprintf(os.Stderr, "No configuration file at %s\n", path)
 			return 1
 		}
-		fmt.Fprintf(os.Stderr, "%s%v\n", support.TerminalEmoji("❌ "), statErr)
+		fmt.Fprintf(os.Stderr, "%s%v\n", terminal.Emoji("❌ "), statErr)
 		return 1
 	}
 	fc, err := config.LoadFileConfig(path)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s%v\n", support.TerminalEmoji("❌ "), err)
+		fmt.Fprintf(os.Stderr, "%s%v\n", terminal.Emoji("❌ "), err)
 		return 1
 	}
 	if err := config.ValidateFileConfig(fc); err != nil {
-		fmt.Fprintf(os.Stderr, "%s%v\n", support.TerminalEmoji("❌ "), err)
+		fmt.Fprintf(os.Stderr, "%s%v\n", terminal.Emoji("❌ "), err)
 		return 1
 	}
 	fmt.Printf("Valid configuration file at %s\n", path)

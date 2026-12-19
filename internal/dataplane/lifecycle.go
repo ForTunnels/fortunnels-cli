@@ -21,8 +21,7 @@ import (
 
 	"github.com/xtaci/smux"
 
-	"github.com/fortunnels/client/internal/config"
-	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/internal/lifecycle"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
@@ -134,7 +133,7 @@ func readLifecycleFrames(reader *bufio.Reader, setup lifecycleSetup) {
 		if line == "" {
 			continue
 		}
-		var record support.LifecycleRecord
+		var record lifecycle.WatchRecord
 		if err := json.Unmarshal([]byte(line), &record); err != nil {
 			return
 		}
@@ -146,7 +145,7 @@ func readLifecycleFrames(reader *bufio.Reader, setup lifecycleSetup) {
 			continue
 		}
 		payload, ok := record.ForTunnel(setup.tunnelID)
-		if !ok || !support.TerminalEvent(record.Event, &payload) {
+		if !ok || !lifecycle.TerminalEvent(record.Event, &payload) {
 			continue
 		}
 		if setup.handler != nil {
@@ -178,7 +177,7 @@ type handoffOffer struct {
 type parallelSession struct {
 	bound    chan struct{}
 	endpoint dataPlaneEndpoint
-	settings config.RuntimeSettings
+	settings RuntimeSettings
 	handler  LifecycleHandler
 	ctx      context.Context
 	cancel   context.CancelFunc

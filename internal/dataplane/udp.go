@@ -15,8 +15,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/fortunnels/client/internal/config"
-	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/internal/numconv"
+	"github.com/fortunnels/client/internal/tunnelerr"
 	protocolv1 "github.com/fortunnels/client/shared/protocol/v1"
 )
 
@@ -29,7 +29,7 @@ var (
 func StartDataPlaneServeIncomingUDPContext(
 	ctx context.Context,
 	tunnel *IncomingTunnel,
-	runtime config.RuntimeSettings,
+	runtime RuntimeSettings,
 	reporter BackendStateReporter,
 	onLifecycle func(protocolv1.LifecycleEventPayload),
 ) error {
@@ -98,7 +98,7 @@ func bridgeUDPStreamAndBackend(stream io.ReadWriteCloser, uc *net.UDPConn, dst s
 		for {
 			n, readErr := uc.Read(buf)
 			if readErr != nil {
-				if reporter != nil && !support.IsBenignCopyError(readErr) {
+				if reporter != nil && !tunnelerr.IsBenignCopyError(readErr) {
 					reporter(dst, readErr)
 				}
 				errCh <- readErr
@@ -115,34 +115,41 @@ func bridgeUDPStreamAndBackend(stream io.ReadWriteCloser, uc *net.UDPConn, dst s
 	}()
 	first := <-errCh
 	second := <-errCh
-	if first != nil && !support.IsBenignCopyError(first) {
-		if second != nil && !support.IsBenignCopyError(second) {
+	if first != nil && !tunnelerr.IsBenignCopyError(first) {
+		if second != nil && !tunnelerr.IsBenignCopyError(second) {
 			log.Printf("bridgeUDPStreamAndBackend secondary error: %v", second)
 		}
 		return first
 	}
-	if second != nil && !support.IsBenignCopyError(second) {
+	if second != nil && !tunnelerr.IsBenignCopyError(second) {
 		return second
 	}
 	return nil
 }
 
+// UDPStartConfig describes one reverse UDP data-plane listener and target.
+type UDPStartConfig struct {
+	ServerURL   string
+	TunnelID    string
+	Dst         string
+	ListenAddr  string
+	Runtime     RuntimeSettings
+	Encryption  EncryptionSettings
+	DPAuthToken string
+}
+
 // StartDataPlaneUDP listens on udpListen and forwards via WS/smux to server.
-func StartDataPlaneUDPContext(ctx context.Context, serverURL, tunnelID, dst, listenAddr string, runtime config.RuntimeSettings, enc config.EncryptionSettings, dpAuthToken string) error {
-	if _, _, _, err := buildWebSocketURL(serverURL, tunnelID, dpAuthToken); err != nil {
+func StartDataPlaneUDPContext(ctx context.Context, config *UDPStartConfig) error {
+	if _, _, _, err := buildWebSocketURL(config.ServerURL, config.TunnelID, config.DPAuthToken); err != nil {
 		return permanentError{err}
 	}
-	laddr, err := net.ResolveUDPAddr("udp", listenAddr)
+	uc, err := listenReverseUDP(config.ListenAddr)
 	if err != nil {
-		return permanentError{fmt.Errorf("resolve udp listen: %w", err)}
-	}
-	uc, err := net.ListenUDP("udp", laddr)
-	if err != nil {
-		return permanentError{fmt.Errorf("listen udp: %w", err)}
+		return err
 	}
 	defer uc.Close()
-	endpoint := dataPlaneEndpoint{serverURL: serverURL, tunnelID: tunnelID, authToken: dpAuthToken}
-	sess, features, cleanup, err := createDataPlaneSessionWithFeatures(endpoint, runtime)
+	endpoint := dataPlaneEndpoint{serverURL: config.ServerURL, tunnelID: config.TunnelID, authToken: config.DPAuthToken}
+	sess, features, cleanup, err := createDataPlaneSessionWithFeatures(endpoint, config.Runtime)
 	if err != nil {
 		return err
 	}
@@ -157,8 +164,9 @@ func StartDataPlaneUDPContext(ctx context.Context, serverURL, tunnelID, dst, lis
 		}
 	}()
 	defer close(stopCloser)
-	flowFraming := features.udpFlowV1
-	wrapped, err := setupReverseUDPStream(sess, reverseUDPPreface{dst: dst, tunnelID: tunnelID, flowFraming: flowFraming}, enc, features)
+	wrapped, err := setupReverseUDPStream(sess, reverseUDPPreface{
+		dst: config.Dst, tunnelID: config.TunnelID, flowFraming: features.udpFlowV1,
+	}, config.Encryption, features)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
@@ -166,7 +174,22 @@ func StartDataPlaneUDPContext(ctx context.Context, serverURL, tunnelID, dst, lis
 		return err
 	}
 	defer wrapped.Close()
+	return relayReverseUDP(ctx, wrapped, uc, features.udpFlowV1)
+}
 
+func listenReverseUDP(address string) (*net.UDPConn, error) {
+	laddr, err := net.ResolveUDPAddr("udp", address)
+	if err != nil {
+		return nil, permanentError{fmt.Errorf("resolve udp listen: %w", err)}
+	}
+	uc, err := net.ListenUDP("udp", laddr)
+	if err != nil {
+		return nil, permanentError{fmt.Errorf("listen udp: %w", err)}
+	}
+	return uc, nil
+}
+
+func relayReverseUDP(ctx context.Context, wrapped io.ReadWriteCloser, uc *net.UDPConn, flowFraming bool) error {
 	// stop serving if tunnel was deleted on server (future enhancement via watchTunnelDeleted)
 	errCh := make(chan error, 2)
 	if flowFraming {
@@ -302,7 +325,7 @@ func sameUDPAddr(a, b *net.UDPAddr) bool {
 }
 
 func writeUDPPacket(w io.Writer, payload []byte) error {
-	length, err := support.ToUint16Size(len(payload))
+	length, err := numconv.ToUint16Size(len(payload))
 	if err != nil {
 		return err
 	}

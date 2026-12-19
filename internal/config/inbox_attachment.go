@@ -12,8 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/fortunnels/client/internal/support"
 )
 
 var (
@@ -85,7 +83,7 @@ func (s *TunnelSelection) selectInboxTarget(args []string) error {
 		return errInboxTargetSyntax
 	}
 	target := args[0]
-	if port := support.ParsePort(target); port != "" {
+	if port := parsePort(target); port != "" {
 		target = targetForPort(protoHTTP, port)
 	}
 	if err := validateTargetAddress(target); err != nil {
@@ -151,8 +149,8 @@ func isInboxProtocol(protocol string) bool {
 	return protocol == protoHTTP || protocol == protoHTTPS
 }
 
-// ValidateSavedInboxTarget validates the destination returned by the attachment API.
-func ValidateSavedInboxTarget(protocol, target string) error {
+// validateSavedInboxTarget validates the destination returned by the attachment API.
+func validateSavedInboxTarget(protocol, target string) error {
 	if !isInboxProtocol(strings.ToLower(strings.TrimSpace(protocol))) {
 		return errInboxProtocol
 	}
@@ -163,7 +161,7 @@ func ValidateSavedInboxTarget(protocol, target string) error {
 // and returns the protocol and target the client will keep for this run.
 func (s *TunnelSelection) ResolveInboxTarget(savedProtocol, savedTarget string) (protocol, target string, err error) {
 	protocol = strings.ToLower(strings.TrimSpace(savedProtocol))
-	if err := ValidateSavedInboxTarget(protocol, savedTarget); err != nil {
+	if err := validateSavedInboxTarget(protocol, savedTarget); err != nil {
 		return "", "", err
 	}
 	target = normalizeInboxTarget(savedTarget)

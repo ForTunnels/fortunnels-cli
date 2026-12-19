@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fortunnels/client/internal/support"
+	"github.com/fortunnels/client/internal/terminal"
 	"github.com/fortunnels/client/internal/webhookapi"
 )
 
@@ -124,15 +124,15 @@ Run 'fortunnels webhook <command> --help' for command flags.`)
 // it is printed, so API responses cannot forge output lines or emit terminal
 // escape sequences.
 func terminalSafe(value string) string {
-	return support.SanitizeTerminalText(value)
+	return terminal.SanitizeText(value)
 }
 
 func webhookErrorExit(what string, err error) int {
 	if webhookapi.IsAuth(err) {
-		fmt.Fprintf(os.Stderr, "%s%s: %v\n", support.TerminalEmoji("❌ "), what, err)
+		fmt.Fprintf(os.Stderr, "%s%s: %v\n", terminal.Emoji("❌ "), what, err)
 		return exitError
 	}
-	fmt.Fprintf(os.Stderr, "%s%s: %v\n", support.TerminalEmoji("❌ "), what, err)
+	fmt.Fprintf(os.Stderr, "%s%s: %v\n", terminal.Emoji("❌ "), what, err)
 	return exitError
 }
 

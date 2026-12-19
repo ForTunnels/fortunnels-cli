@@ -19,8 +19,6 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/xtaci/smux"
-
-	"github.com/fortunnels/client/internal/config"
 )
 
 type stoppableTicker interface {
@@ -31,7 +29,7 @@ type stoppableTicker interface {
 // session, and returns the optional features the server advertised on the
 // upgrade response.
 func createDataPlaneSessionWithFeatures(
-	endpoint dataPlaneEndpoint, settings config.RuntimeSettings,
+	endpoint dataPlaneEndpoint, settings RuntimeSettings,
 ) (*smux.Session, dataPlaneFeatures, func(), error) {
 	dial, err := endpoint.dialParams()
 	if err != nil {
@@ -91,7 +89,7 @@ type Manager struct {
 	lifecycle  managerLifecycle
 	stopped    bool
 	bounds     backoffBounds
-	settings   config.RuntimeSettings
+	settings   RuntimeSettings
 }
 
 // dataPlaneEndpoint identifies the tunnel data plane this manager dials.
@@ -139,14 +137,23 @@ func (m *Manager) SetLifecycleHandler(handler LifecycleHandler) {
 	m.lifecycle.handler = handler
 }
 
+// ManagerConfig identifies one data-plane endpoint and its reconnect settings.
+type ManagerConfig struct {
+	ServerURL   string
+	TunnelID    string
+	DPAuthToken string
+	Backoff     ReconnectBackoff
+	Settings    RuntimeSettings
+}
+
 // NewManager builds a reconnecting session manager. Unset backoff bounds fall
 // back to the CLI defaults so a zero value never produces a tight redial loop.
-func NewManager(serverURL, tunnelID, dpAuthToken string, boInit, boMax time.Duration, settings config.RuntimeSettings) *Manager {
-	boInit, boMax = normalizeReconnectBackoff(boInit, boMax)
+func NewManager(config *ManagerConfig) *Manager {
+	initial, maximum := normalizeReconnectBackoff(config.Backoff.Initial, config.Backoff.Max)
 	return &Manager{
-		endpoint: dataPlaneEndpoint{serverURL: serverURL, tunnelID: tunnelID, authToken: dpAuthToken},
-		bounds:   backoffBounds{init: boInit, max: boMax},
-		settings: settings,
+		endpoint: dataPlaneEndpoint{serverURL: config.ServerURL, tunnelID: config.TunnelID, authToken: config.DPAuthToken},
+		bounds:   backoffBounds{init: initial, max: maximum},
+		settings: config.Settings,
 	}
 }
 
@@ -325,7 +332,7 @@ func (r *sessionResources) close() {
 	}
 }
 
-func initializeSession(conn *websocket.Conn, settings config.RuntimeSettings, lifecycle lifecycleSetup) (*sessionResources, error) {
+func initializeSession(conn *websocket.Conn, settings RuntimeSettings, lifecycle lifecycleSetup) (*sessionResources, error) {
 	sess, err := setupWSSmuxSession(conn, settings)
 	if err != nil {
 		conn.Close()

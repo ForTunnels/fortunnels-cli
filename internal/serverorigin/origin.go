@@ -14,6 +14,11 @@ import (
 	"unicode"
 )
 
+const (
+	schemeHTTP  = "http"
+	schemeHTTPS = "https"
+)
+
 var errInvalidOrigin = errors.New("invalid configured server URL: use an absolute HTTP or HTTPS origin without credentials, path, query or fragment")
 
 // Parse validates a runtime selector and returns its canonical origin without a trailing slash.
@@ -57,7 +62,7 @@ type key struct {
 
 func originKey(u *url.URL) (key, bool) {
 	scheme := strings.ToLower(u.Scheme)
-	if (scheme != "http" && scheme != "https") || !validHostname(u) || strings.HasSuffix(u.Host, ":") {
+	if (scheme != schemeHTTP && scheme != schemeHTTPS) || !validHostname(u) || strings.HasSuffix(u.Host, ":") {
 		return key{}, false
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
@@ -93,7 +98,7 @@ func (k key) origin() string {
 }
 
 func defaultPort(scheme string) string {
-	if scheme == "https" {
+	if scheme == schemeHTTPS {
 		return "443"
 	}
 	return "80"

@@ -16,55 +16,84 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fortunnels/client/internal/config"
 	"github.com/fortunnels/client/internal/serverorigin"
 )
 
 // csrfCookieName matches internal/security/csrf.go (double-submit cookie).
 const csrfCookieName = "csrf_token"
 
+// ClientOptions are the runtime authentication settings resolved by the CLI.
+type ClientOptions struct {
+	ServerURL             string
+	Login                 string
+	Password              string
+	Token                 string
+	TokenFlagProvided     bool
+	TokenFromConfigFile   bool
+	RuntimeServerSelected bool
+}
+
+// ClientSession is the HTTP client and credentials established for one CLI run.
+type ClientSession struct {
+	Client *http.Client
+	Bearer string
+	CSRF   string
+}
+
 // SetupAuthentication configures HTTP client and authentication for tunnel creation.
-// Returns (httpClient, bearerToken, csrfToken, error). csrfToken is set after login/password
-// when the server issues a csrf_token cookie (needed for session POST/DELETE when CSRF is enabled).
+// CSRF is set after login/password when the server issues a csrf_token cookie
+// (needed for session POST/DELETE when CSRF is enabled).
 //
 // Precedence: explicit --token flag, then --login + password, then config/env token, else guest.
-func SetupAuthentication(cfg *config.Config) (httpClient *http.Client, bearerToken, csrfToken string, err error) {
-	var direct *http.Client
-	if cfg.RuntimeServerSelected {
-		direct = &http.Client{CheckRedirect: serverorigin.CheckRedirect}
+func SetupAuthentication(opts ClientOptions) (ClientSession, error) {
+	direct := directHTTPClient(opts.RuntimeServerSelected)
+	if opts.TokenFlagProvided && strings.TrimSpace(opts.Token) != "" {
+		return ClientSession{Client: direct, Bearer: strings.TrimSpace(opts.Token)}, nil
 	}
-	if cfg.TokenFlagProvided && strings.TrimSpace(cfg.Token) != "" {
-		return direct, strings.TrimSpace(cfg.Token), "", nil
+	if strings.TrimSpace(opts.Login) != "" && strings.TrimSpace(opts.Password) != "" {
+		return loginSession(opts, direct)
 	}
-	if strings.TrimSpace(cfg.Login) != "" && strings.TrimSpace(cfg.Password) != "" {
-		jar, err := cookiejar.New(nil)
-		if err != nil {
-			return nil, "", "", fmt.Errorf("create cookie jar: %w", err)
-		}
-		httpClient := &http.Client{Timeout: 10 * time.Second, Jar: jar}
-		if direct != nil {
-			httpClient.CheckRedirect = direct.CheckRedirect
-		}
-		if err := loginLocal(httpClient, cfg.ServerURL, cfg.Login, cfg.Password); err != nil {
-			return nil, "", "", fmt.Errorf("login failed: %w", err)
-		}
-		if err := bootstrapCSRFCookie(httpClient, cfg.ServerURL); err != nil {
-			return nil, "", "", err
-		}
-		csrf := csrfTokenFromJar(httpClient, cfg.ServerURL)
-		if csrf == "" {
-			log.Printf("[WARN] csrf bootstrap: csrf_token cookie not set (server may have CSRF disabled)")
-		}
-		return httpClient, "", csrf, nil
+	return tokenSession(opts, direct)
+}
+
+func directHTTPClient(restricted bool) *http.Client {
+	if restricted {
+		return &http.Client{CheckRedirect: serverorigin.CheckRedirect}
 	}
-	if strings.TrimSpace(cfg.Token) != "" {
-		token := strings.TrimSpace(cfg.Token)
-		if err := validateConfigAuthtoken(token, cfg.TokenFromConfigFile); err != nil {
-			return nil, "", "", err
-		}
-		return direct, token, "", nil
+	return nil
+}
+
+func loginSession(opts ClientOptions, direct *http.Client) (ClientSession, error) {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return ClientSession{}, fmt.Errorf("create cookie jar: %w", err)
 	}
-	return direct, "", "", nil
+	httpClient := &http.Client{Timeout: 10 * time.Second, Jar: jar}
+	if direct != nil {
+		httpClient.CheckRedirect = direct.CheckRedirect
+	}
+	if err := loginLocal(httpClient, opts.ServerURL, opts.Login, opts.Password); err != nil {
+		return ClientSession{}, fmt.Errorf("login failed: %w", err)
+	}
+	if err := bootstrapCSRFCookie(httpClient, opts.ServerURL); err != nil {
+		return ClientSession{}, err
+	}
+	csrf := csrfTokenFromJar(httpClient, opts.ServerURL)
+	if csrf == "" {
+		log.Printf("[WARN] csrf bootstrap: csrf_token cookie not set (server may have CSRF disabled)")
+	}
+	return ClientSession{Client: httpClient, CSRF: csrf}, nil
+}
+
+func tokenSession(opts ClientOptions, direct *http.Client) (ClientSession, error) {
+	token := strings.TrimSpace(opts.Token)
+	if token == "" {
+		return ClientSession{Client: direct}, nil
+	}
+	if err := validateConfigAuthtoken(token, opts.TokenFromConfigFile); err != nil {
+		return ClientSession{}, err
+	}
+	return ClientSession{Client: direct, Bearer: token}, nil
 }
 
 // loginLocal performs POST /auth/login-local and stores cookie in provided http.Client jar

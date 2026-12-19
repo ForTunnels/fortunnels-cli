@@ -12,8 +12,6 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
-
-	"github.com/fortunnels/client/internal/config"
 )
 
 func TestNextBackoff(t *testing.T) {
@@ -38,7 +36,7 @@ func TestManager_SessionDialParams(t *testing.T) {
 		{"authenticated", "https://example.com?auth=stale", " token with spaces/+ ", "token with spaces/+"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			mgr := NewManager(tt.server, "tunnel-123", tt.token, time.Second, time.Minute, config.RuntimeSettings{})
+			mgr := newManagerForTest(tt.server, "tunnel-123", tt.token, time.Second, time.Minute, RuntimeSettings{})
 			raw, headers := mgr.sessionDialParams()
 			u, err := url.Parse(raw)
 			require.NoError(t, err)

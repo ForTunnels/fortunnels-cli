@@ -74,15 +74,15 @@ func startSessionWatch(t *testing.T, cfg *config.Config) (*watchSessionServer, *
 	t.Cleanup(func() { http.DefaultTransport = previous })
 	cfg.ServerURL = "https://session.example"
 	cfg.WatchInterval = 24 * time.Hour
-	client, bearer, _, err := auth.SetupAuthentication(cfg)
+	session, err := auth.SetupAuthentication(authOptionsForCLI(cfg))
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	watchTunnel(ctx, ctrl.NewTerminalCoordinator(nil, cancel), &tunnelWatch{
-		cfg: cfg, client: client, bearer: bearer, id: "serving-tunnel",
+		cfg: cfg, client: session.Client, bearer: session.Bearer, id: "serving-tunnel",
 	}, nil)
 	synctest.Wait()
-	return server, client
+	return server, session.Client
 }
 
 func TestTunnelWatchSessionSurvivesIdleBoundary(t *testing.T) {

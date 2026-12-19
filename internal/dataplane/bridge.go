@@ -18,7 +18,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/fortunnels/client/internal/config"
 	sec "github.com/fortunnels/client/internal/security"
 )
 
@@ -34,7 +33,7 @@ func SafeClose(c io.Closer) {
 
 // WrapClientStream applies the framing selected by the stream's negotiation.
 // It refuses legacy framing when encryption is enabled and RequireV2 is set.
-func WrapClientStream(s io.ReadWriteCloser, tunnelID string, enc config.EncryptionSettings, negotiation *sec.ClientStreamNegotiation) (io.ReadWriteCloser, error) {
+func WrapClientStream(s io.ReadWriteCloser, tunnelID string, enc EncryptionSettings, negotiation *sec.ClientStreamNegotiation) (io.ReadWriteCloser, error) {
 	if !enc.Enabled {
 		return s, nil
 	}
@@ -68,7 +67,7 @@ type incomingPolicy struct {
 	// extraPorts are the other ports of the target host the user allowed with
 	// --allow-ports, e.g. for webhook gateway local-port destinations.
 	extraPorts []int
-	enc        config.EncryptionSettings
+	enc        EncryptionSettings
 	// prefaceTimeout overrides defaultPrefaceTimeout when positive.
 	prefaceTimeout time.Duration
 }
@@ -154,7 +153,7 @@ func isASCII(s string) bool {
 // setupAck is the ack of a server-opened TCP stream whose backend is connected.
 const setupAck = `{"ok":true}`
 
-func incomingStreamNegotiation(pre *streamPreface, enc config.EncryptionSettings) (*sec.ClientStreamNegotiation, error) {
+func incomingStreamNegotiation(pre *streamPreface, enc EncryptionSettings) (*sec.ClientStreamNegotiation, error) {
 	if !enc.Enabled {
 		return nil, nil
 	}

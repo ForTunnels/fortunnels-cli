@@ -145,14 +145,14 @@ func testTunnelRedirectPolicy(t *testing.T) {
 		require.Error(t, runClientWorkflow(cfg))
 		require.EqualValues(t, 1, finalRequests.Load())
 
-		client, _, _, err := auth.SetupAuthentication(cfg)
+		session, err := auth.SetupAuthentication(authOptionsForCLI(cfg))
 		require.NoError(t, err)
 		source, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/auth/login-local", http.NoBody)
 		require.NoError(t, err)
 		for _, target := range []string{"http://127.0.0.1:1/complete", "https://" + strings.TrimPrefix(server.URL, "http://") + "/complete"} {
 			destination, err := http.NewRequestWithContext(t.Context(), http.MethodPost, target, http.NoBody)
 			require.NoError(t, err)
-			err = client.CheckRedirect(destination, []*http.Request{source})
+			err = session.Client.CheckRedirect(destination, []*http.Request{source})
 			require.ErrorContains(t, err, "outside the configured server origin")
 			require.NotContains(t, err.Error(), target)
 		}
@@ -188,18 +188,18 @@ func testTunnelRedirectCredentialRequests(t *testing.T) {
 
 	loginCfg, err := parseTunnelTestArgs(t, "8000", "--server", origin.URL, "--login", "user", "--pass", "dummy-test-password")
 	require.NoError(t, err)
-	loginClient, loginBearer, loginCSRF, err := auth.SetupAuthentication(loginCfg)
+	loginSession, err := auth.SetupAuthentication(authOptionsForCLI(loginCfg))
 	require.ErrorContains(t, err, "outside the configured server origin")
 	require.NotContains(t, err.Error(), "fixture-private")
-	require.Nil(t, loginClient)
-	require.Empty(t, loginBearer)
-	require.Empty(t, loginCSRF)
+	require.Nil(t, loginSession.Client)
+	require.Empty(t, loginSession.Bearer)
+	require.Empty(t, loginSession.CSRF)
 
 	bearerCfg, err := parseTunnelTestArgs(t, "8000", "--server", origin.URL, "--token", "explicit-test-token")
 	require.NoError(t, err)
-	client, bearer, csrf, err := auth.SetupAuthentication(bearerCfg)
+	session, err := auth.SetupAuthentication(authOptionsForCLI(bearerCfg))
 	require.NoError(t, err)
-	_, err = ctrl.CreateTunnelWithRetry(t.Context(), newCreateRequest(bearerCfg, client, bearer, csrf), ctrl.DefaultInUseRetry(), nil)
+	_, err = ctrl.CreateTunnelWithRetry(t.Context(), newCreateRequest(bearerCfg, session.Client, session.Bearer, session.CSRF), ctrl.DefaultInUseRetry(), nil)
 	require.ErrorContains(t, err, "outside the configured server origin")
 	require.NotContains(t, err.Error(), "fixture-private")
 	require.EqualValues(t, 1, logins.Load())
@@ -254,16 +254,16 @@ func testTunnelOriginSession(t *testing.T) {
 		cfg, err := parseTunnelTestArgs(t, "8000", "--server", server.URL, "--login", "user", "--pass", "dummy-test-password")
 		require.NoError(t, err)
 		require.False(t, cfg.TokenFromConfigFile)
-		client, bearer, csrf, err := auth.SetupAuthentication(cfg)
+		session, err := auth.SetupAuthentication(authOptionsForCLI(cfg))
 		require.NoError(t, err)
-		require.Empty(t, bearer)
-		require.Equal(t, csrfValue, csrf)
-		_, err = ctrl.CreateTunnelWithRetry(t.Context(), newCreateRequest(cfg, client, bearer, csrf), ctrl.DefaultInUseRetry(), nil)
+		require.Empty(t, session.Bearer)
+		require.Equal(t, csrfValue, session.CSRF)
+		_, err = ctrl.CreateTunnelWithRetry(t.Context(), newCreateRequest(cfg, session.Client, session.Bearer, session.CSRF), ctrl.DefaultInUseRetry(), nil)
 		require.Error(t, err)
-		ctrl.DeleteTunnelWithClient(t.Context(), cfg.ServerURL, "test-tunnel", client, bearer, csrf)
+		ctrl.DeleteTunnelWithClient(t.Context(), cfg.ServerURL, "test-tunnel", session.Client, session.Bearer, session.CSRF)
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		var terminal bool
-		poll := ctrl.LifecyclePoll{Client: client, ServerURL: cfg.ServerURL, ID: "test-tunnel", Bearer: bearer}
+		poll := ctrl.LifecyclePoll{Client: session.Client, ServerURL: cfg.ServerURL, ID: "test-tunnel", Bearer: session.Bearer}
 		poll.Run(ctx, func(err error) {
 			require.NoError(t, err)
 			terminal = true

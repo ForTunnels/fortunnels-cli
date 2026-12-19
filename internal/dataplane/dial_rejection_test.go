@@ -26,7 +26,7 @@ func rejectingUpgradeServer(t *testing.T, status int) *httptest.Server {
 func TestEnsureSessionContext_RejectionWithoutCredentialIsPermanent(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		server := rejectingUpgradeServer(t, status)
-		mgr := NewManager(server.URL, "tunnel-1", "", time.Millisecond, 5*time.Millisecond, managerTestSettings())
+		mgr := newManagerForTest(server.URL, "tunnel-1", "", time.Millisecond, 5*time.Millisecond, managerTestSettings())
 		t.Cleanup(mgr.Close)
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 
@@ -41,7 +41,7 @@ func TestEnsureSessionContext_RejectionWithoutCredentialIsPermanent(t *testing.T
 
 func TestEnsureSessionContext_RejectionWithCredentialKeepsRetrying(t *testing.T) {
 	server := rejectingUpgradeServer(t, http.StatusForbidden)
-	mgr := NewManager(server.URL, "tunnel-1", "issued-token", time.Millisecond, 5*time.Millisecond, managerTestSettings())
+	mgr := newManagerForTest(server.URL, "tunnel-1", "issued-token", time.Millisecond, 5*time.Millisecond, managerTestSettings())
 	t.Cleanup(mgr.Close)
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
