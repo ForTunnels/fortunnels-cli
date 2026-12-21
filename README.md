@@ -24,9 +24,7 @@ Without a package manager, [download a binary](https://fortunnels.ru/#downloads)
 
 ### Client version support
 
-We guarantee compatibility for an older client for three calendar months from publication of the replacement that removes the need for special compatibility measures. Unrelated releases do not start this period. Support does not end automatically. If we end support, new connections and reconnections may be refused. You are responsible for updating your client.
-
-We may revoke a version early only for a critical security issue, a demonstrated risk of data corruption or loss, or a serious threat to service stability or other users. This requires an explicit operator decision, a recorded reason and a verified working replacement.
+Compatibility of an older client version is guaranteed for three calendar months from publication of the version that replaces it and removes the need for special compatibility measures. A client version may be revoked only for a critical security issue. If support is discontinued, new connections and reconnections may be refused. The user is responsible for updating the client.
 
 [Download the current client](https://fortunnels.ru/#downloads)
 
